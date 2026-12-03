@@ -206,8 +206,27 @@ export async function ingestAndDetect(file: File): Promise<void> {
           text = scanned.fullText;
           effectiveFormat = 'PDF_SCANNED';
         } else {
-          parsedOriginal = typedResult;
-          text = typedResult.fullText;
+          // Pictures, stamps and shapes on typed pages: read them with OCR so
+          // their words go through detection and review like the text layer.
+          const { readPdfPictures } = await import('@/formats/pdf-pictures');
+          const { recogniseCanvas } = await import('@/formats/pdf-scanned');
+          const { withPictureText } = await import('@/formats/pdf-typed');
+          const { read } = await readPdfPictures(typedResult, recogniseCanvas, {
+            signal: newPdfSignal(),
+            onProgress: (p) =>
+              updateSession({
+                scanProgress: {
+                  pagesDone: p.page - 1,
+                  pagesTotal: p.pages,
+                  currentPage: p.page,
+                  message: `Looking for text in pictures, page ${p.page} of ${p.pages}`,
+                },
+              }),
+          });
+          updateSession({ scanProgress: null });
+          const withPictures = withPictureText(typedResult, read);
+          parsedOriginal = withPictures;
+          text = withPictures.fullText;
         }
         break;
       }
@@ -1196,9 +1215,13 @@ function pdfTargets(replacement: ReplacementResult) {
 async function safePdfOutput(
   originalBytes: ArrayBuffer,
   masks: Array<import('@/formats/pdf-safe').PdfMask | import('@/formats/pdf-safe').ScannedPixelMask>,
-  opts: { scale: number; kind: 'png' | 'jpg' }
+  opts: { scale: number; kind: 'png' | 'jpg' },
+  /** Values the user marked as not identifying: never re-boxed by the check. */
+  allowed: string[] = [],
+  /** Cleaned text for the invisible, selectable text layer. */
+  textRuns: import('@/formats/pdf-safe').TextRun[] = []
 ): Promise<{ bytes: Uint8Array; notes: string[] }> {
-  const { renderSafePdf, verifyFinalPdf, ocrCheckFinalPdf } = await import('@/formats/pdf-safe');
+  const { renderSafePdf, verifyFinalPdf, readBackFinalPdf, scrubRuns } = await import('@/formats/pdf-safe');
   const { recogniseCanvas } = await import('@/formats/pdf-scanned');
   const progress = (p: { stage: 'drawing' | 'checking'; page: number; pages: number }) =>
     updateSession({
@@ -1209,17 +1232,58 @@ async function safePdfOutput(
         message: p.stage === 'drawing' ? `Drawing cleaned page ${p.page} of ${p.pages}` : `Checking cleaned page ${p.page}`,
       },
     });
+  const signal = newPdfSignal();
+  const { runRules } = await import('@/engine/detect');
+  const findIdentifiers = (text: string) => runRules(text).filter((sp) => sp.category !== 'QUASI');
   try {
-    const made = await renderSafePdf(originalBytes, masks, { ...opts, onProgress: progress });
-    const originals = [...new Set(masks.map((m) => m.original))];
-    const structure = await verifyFinalPdf(made.bytes, { pageCount: made.pageCount, originals });
-    if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
-    const read = await ocrCheckFinalPdf(made.bytes, masks, made.viewports, recogniseCanvas, { onProgress: progress });
-    if (!read.passed) throw new Error(read.problems.join(' '));
+    let all = masks;
+    let runs = textRuns;
+    let made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+    const replacements = [...new Set(masks.map((m) => m.replacement).filter(Boolean)), '[REMOVED]'];
+    let autoBoxed = 0;
+    // Read every finished page back. Anything found outside the boxes is
+    // boxed and the file rebuilt once; a second finding blocks the file.
+    for (let attempt = 0; ; attempt++) {
+      const originals = [...new Set(all.map((m) => m.original))];
+      const structure = await verifyFinalPdf(made.bytes, {
+        pageCount: made.pageCount,
+        originals,
+        textLayer: runs.length > 0,
+        replacements,
+        findIdentifiers,
+      });
+      if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
+      const read = await readBackFinalPdf(made.bytes, all, made.viewports, recogniseCanvas, {
+        allowed,
+        findIdentifiers,
+        onProgress: progress,
+        signal,
+      });
+      if (read.boxLeaks > 0) {
+        throw new Error(
+          `${read.boxLeaks} removed detail${read.boxLeaks === 1 ? ' can' : 's can'} still be read on the cleaned page. No PDF was made.`
+        );
+      }
+      if (read.residual.length === 0) break;
+      if (attempt >= 1) {
+        throw new Error(
+          `After a second pass, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages. No PDF was made. Mark them on the review screen and try again.`
+        );
+      }
+      autoBoxed += read.residual.length;
+      all = [...all, ...read.residual];
+      runs = scrubRuns(runs, read.residual, made.viewports);
+      made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+    }
     const notes = [
-      'PDF rebuilt from page pictures: nothing was copied from the original file. Text in the cleaned PDF cannot be selected or searched.',
-      'Final file checked: no original text, document details, attachments or form fields inside; every box area was read back with OCR and showed none of the removed details. Details the scan never found are not covered by this check.',
+      'PDF rebuilt from page pictures: nothing was copied from the original file. Its selectable text layer was written only from the cleaned text (characters the standard PDF font cannot show become "?").',
+      'Final file checked: no original text, document details, attachments or form fields inside; every page was read back with OCR: no removed detail was readable in or outside its box, and the detection rules found nothing new. Words the rules and the name model cannot recognise are not covered by this check.',
     ];
+    if (autoBoxed > 0) {
+      notes.push(
+        `${autoBoxed} more word${autoBoxed === 1 ? ' was' : 's were'} found when the finished pages were read back (a repeat of a removed detail, or a number, date or contact detail the first scan missed) and covered as [REMOVED]. They are not in the key file.`
+      );
+    }
     const n = made.leftOut;
     if (n > 0) {
       notes.push(
@@ -1302,14 +1366,15 @@ async function reconstructOutput(
       // A new PDF made only of page pictures with the boxes painted into the
       // pixels; nothing is copied from the original file (see pdf-safe.ts).
       const parsed = s.parsedOriginal as PdfIngest;
-      const { typedMasks, canvasMeasurer } = await import('@/formats/pdf-safe');
-      const masks = typedMasks(parsed, pdfTargets(replacement), canvasMeasurer());
-      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 2, kind: 'png' });
+      const { typedMasks, canvasMeasurer, typedTextRuns } = await import('@/formats/pdf-safe');
+      const targets = pdfTargets(replacement);
+      const masks = typedMasks(parsed, targets, canvasMeasurer());
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 2, kind: 'png' }, userKeptTexts(), typedTextRuns(parsed, targets));
       return { bytesOutput: out.bytes, notes: out.notes };
     }
     case 'PDF_SCANNED': {
       const parsed = s.parsedOriginal as ScannedPdfIngest;
-      const { scannedMasks } = await import('@/formats/pdf-safe');
+      const { scannedMasks, scannedTextRuns } = await import('@/formats/pdf-safe');
       const targets = pdfTargets(replacement).flatMap((t) => {
         const gm = parsed.globalMap[t.start];
         if (!gm) return [{ pageIndex: -1, start: 0, end: 0, replacement: t.replacement, original: t.original }];
@@ -1324,7 +1389,7 @@ async function reconstructOutput(
       });
       const masks = scannedMasks(parsed, targets);
       // Scans are photographs of paper: JPEG keeps the file a sensible size.
-      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 200 / 72, kind: 'jpg' });
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 200 / 72, kind: 'jpg' }, userKeptTexts(), scannedTextRuns(parsed, pdfTargets(replacement)));
       return { bytesOutput: out.bytes, notes: out.notes };
     }
     default:
@@ -1353,4 +1418,29 @@ export function canEmitOutput(): boolean {
   if (!s.validation.passed) return false;
   if (s.risk.kAnonymity < K_ANONYMITY_THRESHOLD && s.mode === 'ANONYMISE') return false;
   return true;
+}/** One switch for the slow PDF work (reading pictures, building and checking the output). */
+let pdfAbort: AbortController | null = null;
+function newPdfSignal(): AbortSignal {
+  pdfAbort?.abort();
+  pdfAbort = new AbortController();
+  return pdfAbort.signal;
 }
+/** Stop PDF work in progress: nothing partial is kept or offered. */
+export function cancelPdfWork(): void {
+  pdfAbort?.abort();
+  pdfAbort = null;
+}
+
+/** Text the user said is not identifying (dismissed or kept): the read-back check leaves it alone. */
+function userKeptTexts(): string[] {
+  const s = getSession();
+  const text = s.originalText ?? '';
+  const fromKey = (k: string) => {
+    const [a, b] = k.split(':').map(Number);
+    return Number.isFinite(a) && Number.isFinite(b) ? text.slice(a, b) : '';
+  };
+  const kept = Object.entries(s.uncertainSpanDecisions).filter(([, v]) => v === false).map(([k]) => fromKey(k));
+  return [...Array.from(s.userDismissedSpanKeys).map(fromKey), ...kept].filter(Boolean);
+}
+
+

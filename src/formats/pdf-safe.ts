@@ -22,7 +22,7 @@
  * pixels, so rotated and cropped pages are handled by the same code.
  */
 
-import { PDFArray, PDFDocument, PDFDict, PDFName, PDFRawStream, PDFStream, PDFRef } from 'pdf-lib';
+import { PDFArray, PDFDocument, PDFDict, PDFName, PDFRawStream, PDFStream, PDFRef, StandardFonts, degrees } from 'pdf-lib';
 import type { PdfIngest, PdfTextItem, RedactionStyle } from '@/formats/pdf-typed';
 import type { ScannedPdfIngest, ScannedPdfPage } from '@/formats/pdf-scanned';
 
@@ -81,20 +81,31 @@ export function typedMasks(
   ingest: PdfIngest,
   spans: Array<{ start: number; end: number; replacement: string }>,
   measure: MeasureText = measureByCount
-): PdfMask[] {
-  const masks: PdfMask[] = [];
+): Array<PdfMask | ScannedPixelMask> {
+  const masks: Array<PdfMask | ScannedPixelMask> = [];
   let unplaced = 0;
   for (const sp of spans) {
     const original = ingest.fullText.slice(sp.start, sp.end);
     if (!original.trim()) continue;
-    // Group the span's characters by (page, item).
+    // Group the span's characters by (page, item); characters read from
+    // pictures (itemIdx -1) by page, as a range of that page's picture text.
     const runs = new Map<string, { pageIndex: number; itemIdx: number; c0: number; c1: number }>();
+    const pictureRuns = new Map<number, { c0: number; c1: number }>();
     for (let g = sp.start; g < sp.end; g++) {
       const gm = ingest.globalMap[g];
       if (!gm) continue;
       const page = ingest.pages[gm.pageIndex];
       const cm = page?.charMap[gm.offsetInPage];
       if (!page || !cm) continue;
+      if (cm.itemIdx === -1) {
+        if (cm.offsetInItem < 0) continue;
+        const r = pictureRuns.get(gm.pageIndex);
+        if (r) {
+          r.c0 = Math.min(r.c0, cm.offsetInItem);
+          r.c1 = Math.max(r.c1, cm.offsetInItem + 1);
+        } else pictureRuns.set(gm.pageIndex, { c0: cm.offsetInItem, c1: cm.offsetInItem + 1 });
+        continue;
+      }
       const item = page.items[cm.itemIdx];
       if (!item || cm.offsetInItem >= item.str.length) continue; // joining space
       if (!item.str[cm.offsetInItem].trim()) continue;
@@ -107,11 +118,31 @@ export function typedMasks(
         runs.set(key, { pageIndex: gm.pageIndex, itemIdx: cm.itemIdx, c0: cm.offsetInItem, c1: cm.offsetInItem + 1 });
       }
     }
-    if (runs.size === 0) {
+    let first = true;
+    for (const [pageIndex, r] of pictureRuns) {
+      const pic = ingest.pages[pageIndex].pictures?.page;
+      const boxes = pic ? wordBoxesForRange(pic, r.c0, r.c1) : [];
+      if (!pic || boxes.length === 0) {
+        unplaced++;
+        continue;
+      }
+      for (const box of boxes) {
+        const padX = (box.y1 - box.y0) * 0.25;
+        const padY = (box.y1 - box.y0) * 0.2;
+        masks.push({
+          pageIndex,
+          box: { x0: box.x0 - padX, y0: box.y0 - padY, x1: box.x1 + padX, y1: box.y1 + padY },
+          dpi: pic.ocrDpi,
+          replacement: first ? sp.replacement : '',
+          original,
+        });
+        first = false;
+      }
+    }
+    if (runs.size === 0 && pictureRuns.size === 0) {
       unplaced++;
       continue;
     }
-    let first = true;
     for (const run of runs.values()) {
       const item = ingest.pages[run.pageIndex].items[run.itemIdx];
       const quad = itemQuad(item, run.c0, run.c1, measure);
@@ -127,7 +158,7 @@ export function typedMasks(
   return masks;
 }
 
-function itemQuad(item: PdfTextItem, c0: number, c1: number, measure: MeasureText): PdfMask['quad'] | null {
+export function itemQuad(item: PdfTextItem, c0: number, c1: number, measure: MeasureText): PdfMask['quad'] | null {
   const [a, b, c, d, e, f] = item.transform;
   const runLen = Math.hypot(a, b);
   const size = Math.hypot(c, d) || item.height || runLen;
@@ -229,8 +260,20 @@ function wordBoxesForRange(page: ScannedPdfPage, start: number, end: number) {
 }
 
 /* ----------------------------------------------------------------------------
- * Assemble: page pictures → a new PDF (pure pdf-lib; testable in Node)
+ * Assemble: page pictures (+ cleaned text layer) → a new PDF (pure pdf-lib)
  * --------------------------------------------------------------------------*/
+
+/** One run of cleaned text, placed on the output page (points, origin bottom-left). */
+export interface PlacedText {
+  text: string;
+  x: number;
+  y: number;
+  size: number;
+  /** Degrees, anticlockwise. */
+  angle: number;
+  /** Width the run should fill. */
+  width: number;
+}
 
 export interface PagePicture {
   /** Page size in points, as displayed (after rotation). */
@@ -238,14 +281,36 @@ export interface PagePicture {
   heightPt: number;
   bytes: Uint8Array;
   kind: 'png' | 'jpg';
+  /** Invisible, selectable text made only from the cleaned text. */
+  text?: PlacedText[];
 }
+
+/** The fixed font of the text layer: a standard PDF font, nothing embedded. */
+const TEXT_LAYER_FONT = StandardFonts.Helvetica;
 
 export async function assembleImagePdf(pictures: PagePicture[]): Promise<Uint8Array> {
   const doc = await PDFDocument.create({ updateMetadata: false });
+  const needsFont = pictures.some((p) => p.text?.length);
+  const font = needsFont ? await doc.embedFont(TEXT_LAYER_FONT) : null;
+  const charset = font ? new Set(font.getCharacterSet()) : null;
   for (const pic of pictures) {
     const img = pic.kind === 'png' ? await doc.embedPng(pic.bytes) : await doc.embedJpg(pic.bytes);
     const page = doc.addPage([pic.widthPt, pic.heightPt]);
     page.drawImage(img, { x: 0, y: 0, width: pic.widthPt, height: pic.heightPt });
+    if (!font || !charset) continue;
+    for (const run of pic.text ?? []) {
+      // Characters the standard font can't encode become "?" (the picture
+      // still shows them; only the copyable text is simplified).
+      const text = Array.from(run.text)
+        .map((ch) => (charset.has(ch.codePointAt(0)!) ? ch : '?'))
+        .join('')
+        .trim();
+      if (!text || !(run.size > 0.5)) continue;
+      let size = run.size;
+      const natural = font.widthOfTextAtSize(text, size);
+      if (natural > run.width * 1.05 && run.width > 1) size *= run.width / natural;
+      page.drawText(text, { x: run.x, y: run.y, size, font, rotate: degrees(run.angle), opacity: 0 });
+    }
   }
   doc.setProducer('PrivacyScript');
   doc.setCreator('PrivacyScript');
@@ -264,16 +329,39 @@ export interface FinalPdfCheck {
 
 /** Lower-case letters and digits only, so spacing and punctuation can't hide a match. */
 export function normaliseForMatch(s: string): string {
-  return s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  return s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
 const ALLOWED_CATALOG = new Set(['Type', 'Pages']);
 const ALLOWED_PAGE = new Set(['Type', 'Parent', 'MediaBox', 'Resources', 'Contents']);
 const ALLOWED_INFO = new Set(['Producer', 'Creator']);
+const STANDARD_FONTS = new Set(Object.values(StandardFonts) as string[]);
+
+/** A standard (non-embedded) font dictionary: no font program can hide data. */
+function isStandardFont(obj: unknown): boolean {
+  if (!(obj instanceof PDFDict)) return false;
+  const keys = obj.keys().map((k) => k.decodeText());
+  if (!keys.every((k) => ['Type', 'Subtype', 'BaseFont', 'Encoding'].includes(k))) return false;
+  const base = obj.get(PDFName.of('BaseFont'));
+  return base instanceof PDFName && STANDARD_FONTS.has(base.decodeText());
+}
+/** Graphics state used only for transparency (the invisible text layer). */
+function isOpacityState(obj: unknown): boolean {
+  return obj instanceof PDFDict && obj.keys().every((k) => ['Type', 'ca', 'CA'].includes(k.decodeText()));
+}
 
 export async function verifyFinalPdf(
   bytes: Uint8Array,
-  expect: { pageCount: number; originals: string[] }
+  expect: {
+    pageCount: number;
+    originals: string[];
+    /** A text layer was added: its text must be clean, not absent. */
+    textLayer?: boolean;
+    /** Replacement strings written in place of details (codes, shifted dates). */
+    replacements?: string[];
+    /** Detection rules, run on the text layer: anything they find must be a replacement. */
+    findIdentifiers?: (text: string) => Array<{ start: number; end: number }>;
+  }
 ): Promise<FinalPdfCheck> {
   const problems: string[] = [];
   let doc: PDFDocument;
@@ -284,8 +372,7 @@ export async function verifyFinalPdf(
   }
   const ctx = doc.context;
 
-  const catalog = doc.catalog;
-  for (const key of catalog.keys()) {
+  for (const key of doc.catalog.keys()) {
     if (!ALLOWED_CATALOG.has(key.decodeText())) problems.push(`Unexpected document part: ${key.decodeText()}.`);
   }
 
@@ -309,19 +396,26 @@ export async function verifyFinalPdf(
       if (!ALLOWED_PAGE.has(k)) problems.push(`Unexpected page part: ${k}.`);
     }
     const res = page.node.Resources();
-    if (res) {
-      for (const key of res.keys()) {
-        const k = key.decodeText();
-        if (k === 'XObject' || k === 'ProcSet') continue;
-        // …and empty Font / ExtGState dictionaries.
-        if (isEmpty(ctx.lookup(res.get(key)))) continue;
-        problems.push(`Unexpected page resource: ${k}.`);
+    if (!res) continue;
+    for (const key of res.keys()) {
+      const k = key.decodeText();
+      if (k === 'XObject' || k === 'ProcSet') continue;
+      const sub = ctx.lookup(res.get(key));
+      if (isEmpty(sub)) continue;
+      if (expect.textLayer && sub instanceof PDFDict && (k === 'Font' || k === 'ExtGState')) {
+        const ok = sub.keys().every((n) => {
+          const v = ctx.lookup(sub.get(n));
+          return k === 'Font' ? isStandardFont(v) : isOpacityState(v);
+        });
+        if (ok) continue;
       }
+      problems.push(`Unexpected page resource: ${k}.`);
     }
   }
 
   // Every object must be a page-tree node, the info dictionary, a page's
-  // drawing instructions or a picture. Anything else (fonts, forms,
+  // drawing instructions, a picture, or (with a text layer) a standard font
+  // and an opacity setting. Anything else (embedded fonts, forms,
   // attachments, metadata streams…) means something was carried over.
   for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
     if (infoRef instanceof PDFRef && ref === infoRef) continue;
@@ -333,21 +427,34 @@ export async function verifyFinalPdf(
       if (!isImage && !isContent) problems.push('The cleaned PDF holds a stream that is not a page picture.');
     } else if (obj instanceof PDFDict) {
       const type = obj.get(PDFName.of('Type'));
-      const ok = type === PDFName.of('Catalog') || type === PDFName.of('Pages') || type === PDFName.of('Page');
+      const ok =
+        type === PDFName.of('Catalog') ||
+        type === PDFName.of('Pages') ||
+        type === PDFName.of('Page') ||
+        (expect.textLayer && type === PDFName.of('Font') && isStandardFont(obj)) ||
+        (expect.textLayer && isOpacityState(obj));
       if (!ok) problems.push(`Unexpected object in the cleaned PDF (${type ? String(type) : 'untyped'}).`);
     }
   }
 
-  // Read the text any viewer would let someone copy. There should be none.
+  // Read the text any viewer would let someone copy.
   try {
     const text = await extractPdfText(bytes);
-    if (text.trim()) problems.push('The cleaned PDF still contains selectable text.');
+    if (!expect.textLayer && text.trim()) problems.push('The cleaned PDF still contains selectable text.');
     const norm = normaliseForMatch(text);
     const found = expect.originals.filter((o) => {
       const n = normaliseForMatch(o);
       return n.length >= 3 && norm.includes(n);
     }).length;
     if (found) problems.push(`${found} removed detail${found === 1 ? ' is' : 's are'} still in the PDF's text.`);
+    if (expect.textLayer && expect.findIdentifiers) {
+      const repl = (expect.replacements ?? []).map(normaliseForMatch).filter(Boolean);
+      const stray = expect.findIdentifiers(text).filter((h) => {
+        const n = normaliseForMatch(text.slice(h.start, h.end));
+        return n.length >= 3 && !repl.some((r) => r.includes(n) || n.includes(r));
+      }).length;
+      if (stray) problems.push(`${stray} possible identifier${stray === 1 ? ' is' : 's are'} in the PDF's text layer.`);
+    }
   } catch {
     problems.push('The text of the cleaned PDF could not be read back for checking.');
   }
@@ -423,6 +530,8 @@ export interface RenderOptions {
   style?: RedactionStyle;
   onProgress?: (p: SafePdfProgress) => void;
   signal?: AbortSignal;
+  /** Cleaned text to lay invisibly over the pictures (selectable, searchable). */
+  textRuns?: TextRun[];
 }
 
 /**
@@ -445,45 +554,59 @@ export async function renderSafePdf(
       if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
       opts.onProgress?.({ stage: 'drawing', page: n, pages: src.numPages });
       const page = (await src.getPage(n)) as unknown as PageProxy;
-      const vp = page.getViewport({ scale: opts.scale });
-      viewports.push(page.getViewport({ scale: 1 }));
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(vp.width);
-      canvas.height = Math.ceil(vp.height);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const vp1 = page.getViewport({ scale: 1 });
+      viewports.push(vp1);
+      // Very large pages are drawn at a lower scale so one page never needs
+      // more than MAX_PAGE_PIXELS (the boxes scale with it).
+      const scale = cappedScale(vp1, opts.scale);
       // Form fields, comments, stamps and other annotations are NOT drawn:
       // their words are not part of the text that was checked, so drawing
       // them would put unchecked details into the picture. Count them so the
       // user is told what was left out.
       leftOut += (await page.getAnnotations()).filter((a) => a.subtype !== 'Link').length;
-      await page.render({ canvasContext: ctx, viewport: vp, annotationMode: 0 /* DISABLE */ }).promise;
-      // Don't trust drawing state left by the renderer.
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.filter = 'none';
-
-      for (const m of masks) {
-        if (m.pageIndex !== n - 1) continue;
-        const poly = toCanvas(m, vp, opts.scale);
-        paintAndProve(ctx, poly, style.fill);
-        if (m.replacement) writeReplacement(ctx, poly, m.replacement, style.ink);
-      }
-
-      const blob = await new Promise<Blob | null>((res) =>
-        canvas.toBlob(res, opts.kind === 'png' ? 'image/png' : 'image/jpeg', 0.88)
-      );
-      if (!blob) throw new Error('A page picture could not be made. No PDF was made.');
+      const pageMasks = masks.filter((m) => m.pageIndex === n - 1);
+      // A failed draw (out of memory, a lost canvas) is retried once with a
+      // fresh canvas; a second failure stops the file.
+      const { blob, vp } = await withRetry(async () => {
+        const vp = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) throw new Error('No drawing surface');
+          ctx.fillStyle = '#fff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp, annotationMode: 0 /* DISABLE */ }).promise;
+          // Don't trust drawing state left by the renderer.
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.filter = 'none';
+          // All boxes first, then all replacement text: an overlapping box
+          // painted later must not hide the code written in an earlier one.
+          const polys = pageMasks.map((m) => toCanvas(m, vp, scale));
+          polys.forEach((poly) => paintAndProve(ctx, poly, style.fill));
+          pageMasks.forEach((m, i) => {
+            if (m.replacement) writeReplacement(ctx, polys[i], m.replacement, style.ink);
+          });
+          const blob = await new Promise<Blob | null>((res) =>
+            canvas.toBlob(res, opts.kind === 'png' ? 'image/png' : 'image/jpeg', 0.88)
+          );
+          if (!blob) throw new Error('A page picture could not be made.');
+          return { blob, vp };
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }, opts.signal);
       pictures.push({
-        widthPt: vp.width / opts.scale,
-        heightPt: vp.height / opts.scale,
+        widthPt: vp.width / scale,
+        heightPt: vp.height / scale,
         bytes: new Uint8Array(await blob.arrayBuffer()),
         kind: opts.kind,
+        text: opts.textRuns ? placeRuns(opts.textRuns.filter((r) => r.pageIndex === n - 1), vp1) : undefined,
       });
-      canvas.width = 0;
-      canvas.height = 0;
       page.cleanup();
     }
     return { bytes: await assembleImagePdf(pictures), pageCount: src.numPages, viewports, leftOut };
@@ -492,7 +615,7 @@ export async function renderSafePdf(
   }
 }
 
-function toCanvas(m: PdfMask | ScannedPixelMask, vp: Viewport, scale: number): Pt[] {
+function toCanvas(m: Geometry, vp: Viewport, scale: number): Pt[] {
   if ('quad' in m) return m.quad.map(([x, y]) => vp.convertToViewportPoint(x, y) as Pt);
   // OCR pixels were measured on a viewport at m.dpi; same orientation, other scale.
   const k = scale / (m.dpi / 72);
@@ -570,84 +693,162 @@ function writeReplacement(ctx: CanvasRenderingContext2D, poly: Pt[], text: strin
 }
 
 /* ----------------------------------------------------------------------------
- * Final-file check 2 (browser): read every box region back with OCR
+ * Final-file check 2 (browser): read every finished page back with OCR
  * --------------------------------------------------------------------------*/
 
-export type RecogniseFn = (canvas: HTMLCanvasElement) => Promise<Array<{ text: string; confidence: number }>>;
+export type RecogniseFn = (
+  canvas: HTMLCanvasElement
+) => Promise<Array<{ text: string; confidence: number; bbox: { x0: number; y0: number; x1: number; y1: number } }>>;
+
+/** OCR resolution of the check: 216 dpi, sharper than the page pictures. */
+export const CHECK_SCALE = 3;
+
+export interface PageReadResult {
+  /** Boxes whose own area still shows part of the removed detail. */
+  boxLeaks: number;
+  /** Words outside every box that are (part of) a removed detail, or that
+   *  the detection rules flag: new boxes, as pixels at CHECK_SCALE. */
+  residual: ScannedPixelMask[];
+}
 
 /**
- * Reopen the finished PDF, draw each page, and OCR the area of every box
- * (with a margin). If any word of a removed detail can still be read there,
- * the box missed part of it.
+ * Reopen the finished PDF and read every page with OCR (full page, not just
+ * the boxes). Three checks per page:
+ *   1. each box area: no word of the removed detail is still readable;
+ *   2. the rest of the page: no word of any removed detail appears;
+ *   3. the rest of the page: the detection rules find nothing new (a phone
+ *      number, ID or date the first scan missed).
+ * Text written inside boxes (codes, shifted dates) is ignored, and so are
+ * values the user marked as "not an identifier" (`allowed`).
  */
-export async function ocrCheckFinalPdf(
+export async function readBackFinalPdf(
   bytes: Uint8Array,
   masks: Array<PdfMask | ScannedPixelMask>,
-  /** Source page viewports at scale 1, from `renderSafePdf`. */
   viewports: Viewport[],
   recognise: RecogniseFn,
-  opts: { onProgress?: (p: SafePdfProgress) => void; signal?: AbortSignal } = {}
-): Promise<FinalPdfCheck> {
-  const problems: string[] = [];
+  opts: {
+    allowed?: string[];
+    findIdentifiers?: (text: string) => Array<{ start: number; end: number; label: string }>;
+    onProgress?: (p: SafePdfProgress) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<PageReadResult> {
   const pdfjs = await loadPdfjsAny();
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
-  const SCALE = 3; // the check reads at 216 dpi, sharper than the output
-  let leaks = 0;
+  const allowed = new Set((opts.allowed ?? []).map(normaliseForMatch).filter((s) => s.length >= 3));
+  const removedWords = new Set<string>();
+  for (const m of masks) {
+    for (const w of m.original.split(/[^\p{L}\p{N}]+/u)) {
+      const n = normaliseForMatch(w);
+      if (/^\d+$/.test(n) ? n.length >= 4 : n.length >= 4 && !COMMON_WORDS.has(n)) removedWords.add(n);
+    }
+  }
+  let boxLeaks = 0;
+  const residual: ScannedPixelMask[] = [];
   try {
-    const pageNums = [...new Set(masks.map((m) => m.pageIndex + 1))].sort((a, b) => a - b);
-    for (const n of pageNums) {
+    for (let n = 1; n <= doc.numPages; n++) {
       if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
       opts.onProgress?.({ stage: 'checking', page: n, pages: doc.numPages });
-      const page = (await doc.getPage(n)) as unknown as PageProxy;
-      const vp = page.getViewport({ scale: SCALE });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(vp.width);
-      canvas.height = Math.ceil(vp.height);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-
-      // The output page has no rotation and its size in points equals the
-      // displayed source page, so a mask's position on the source page at
-      // scale 1 maps here by scale alone.
       const srcVp = viewports[n - 1];
-      if (!srcVp) {
-        problems.push('A page of the cleaned PDF could not be matched to the original.');
-        continue;
-      }
-      for (const m of masks) {
-        if (m.pageIndex !== n - 1) continue;
-        const poly = toCanvas(m, srcVp, 1).map(([x, y]) => [x * SCALE, y * SCALE] as Pt);
-        const xs = poly.map((p) => p[0]);
-        const ys = poly.map((p) => p[1]);
-        const h = Math.max(...ys) - Math.min(...ys);
-        const margin = Math.max(6, h * 0.6);
-        const x0 = Math.max(0, Math.floor(Math.min(...xs) - margin));
-        const y0 = Math.max(0, Math.floor(Math.min(...ys) - margin * 0.5));
-        const x1 = Math.min(canvas.width, Math.ceil(Math.max(...xs) + margin));
-        const y1 = Math.min(canvas.height, Math.ceil(Math.max(...ys) + margin * 0.5));
-        if (x1 - x0 < 4 || y1 - y0 < 4) continue;
-        const crop = document.createElement('canvas');
-        crop.width = x1 - x0;
-        crop.height = y1 - y0;
-        crop.getContext('2d')!.drawImage(canvas, x0, y0, crop.width, crop.height, 0, 0, crop.width, crop.height);
-        const words = await recognise(crop);
-        const seen = normaliseForMatch(words.map((w) => w.text).join(' '));
-        if (stillReadable(m.original, seen, m.replacement)) leaks++;
-        crop.width = 0;
-      }
-      canvas.width = 0;
+      if (!srcVp) throw new Error('A page of the cleaned PDF could not be matched to the original. No PDF was made.');
+      const page = (await doc.getPage(n)) as unknown as PageProxy;
+      const sc = cappedScale(srcVp, CHECK_SCALE);
+      const words = await withRetry(async () => {
+        const vp = page.getViewport({ scale: sc });
+        const canvas = document.createElement('canvas');
+        try {
+          canvas.width = Math.ceil(vp.width);
+          canvas.height = Math.ceil(vp.height);
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) throw new Error('No drawing surface');
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          return (await recognise(canvas)).filter((w) => w.text.trim());
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }, opts.signal);
       page.cleanup();
+
+      // Box areas on this page, in check pixels (output pages are the source
+      // pages as displayed, so scale is the only difference).
+      const boxes = masks
+        .filter((m) => m.pageIndex === n - 1)
+        .map((m) => {
+          const poly = toCanvas(m, srcVp, 1).map(([x, y]) => [x * sc, y * sc] as Pt);
+          const xs = poly.map((p) => p[0]);
+          const ys = poly.map((p) => p[1]);
+          return { m, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+        });
+      const inBox = (b: { x0: number; y0: number; x1: number; y1: number }) =>
+        boxes.some((r) => {
+          const cx = (b.x0 + b.x1) / 2;
+          const cy = (b.y0 + b.y1) / 2;
+          return cx >= r.x0 && cx <= r.x1 && cy >= r.y0 && cy <= r.y1;
+        });
+
+      // 1. Each box area, with a margin of half its height.
+      for (const r of boxes) {
+        const margin = (r.y1 - r.y0) * 0.5;
+        const near = words.filter(
+          (w) => w.bbox.x1 > r.x0 - margin && w.bbox.x0 < r.x1 + margin && w.bbox.y1 > r.y0 && w.bbox.y0 < r.y1
+        );
+        if (stillReadable(r.m.original, normaliseForMatch(near.map((w) => w.text).join(' ')), r.m.replacement)) boxLeaks++;
+      }
+
+      // 2 + 3. Outside the boxes.
+      const outside = words.filter((w) => !inBox(w.bbox));
+      const flag = (ws: typeof outside, why: string) => {
+        for (const w of ws) {
+          residual.push({ pageIndex: n - 1, box: padBox(w.bbox), dpi: sc * 72, replacement: '[REMOVED]', original: w.text });
+        }
+        return why;
+      };
+      for (const w of outside) {
+        const nw = normaliseForMatch(w.text);
+        if (removedWords.has(nw) && !allowed.has(nw)) flag([w], 'removed word');
+      }
+      if (opts.findIdentifiers) {
+        let text = '';
+        const at: number[] = [];
+        for (const w of outside) {
+          at.push(text.length);
+          text += w.text + ' ';
+        }
+        for (const hit of opts.findIdentifiers(text)) {
+          const hitText = normaliseForMatch(text.slice(hit.start, hit.end));
+          if (hitText.length < 3 || allowed.has(hitText)) continue;
+          const ws = outside.filter((w, i) => at[i] < hit.end && at[i] + w.text.length > hit.start);
+          flag(ws, hit.label);
+        }
+      }
     }
   } finally {
     await doc.destroy();
   }
-  if (leaks) {
-    problems.push(
-      `${leaks} removed detail${leaks === 1 ? ' can' : 's can'} still be read on the cleaned page. No PDF was made.`
-    );
-  }
-  return { passed: problems.length === 0, problems };
+  // One box per word, however many checks flagged it.
+  const seen = new Set<string>();
+  const unique = residual.filter((r) => {
+    const k = `${r.pageIndex}:${Math.round(r.box.x0)}:${Math.round(r.box.y0)}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  return { boxLeaks, residual: unique };
 }
+
+function padBox(b: { x0: number; y0: number; x1: number; y1: number }) {
+  const p = (b.y1 - b.y0) * 0.25;
+  return { x0: b.x0 - p, y0: b.y0 - p, x1: b.x1 + p, y1: b.y1 + p };
+}
+
+// Words too common to treat as part of a removed detail when they appear
+// elsewhere on the page ("General" from "Riverside General Hospital").
+const COMMON_WORDS = new Set(
+  ('hospital general clinic clinique klinik klinikum krankenhaus street road lane avenue strasse straße weg ' +
+    'centre center medical university health trust patient patientin date phone email address ' +
+    'royal saint').split(' ')
+);
 
 /**
  * Whether OCR text from a box region still shows the removed value: the
@@ -667,4 +868,211 @@ export function stillReadable(original: string, seenNorm: string, replacement: s
     if (seenNorm.includes(w)) return true;
   }
   return false;
+}
+
+/* ----------------------------------------------------------------------------
+ * Text layer: cleaned text runs, placed where the original text was
+ * --------------------------------------------------------------------------*/
+
+/** Where something sits on a source page: a quad in PDF space, or OCR pixels. */
+export type Geometry =
+  | { pageIndex: number; quad: [Pt, Pt, Pt, Pt] }
+  | { pageIndex: number; box: { x0: number; y0: number; x1: number; y1: number }; dpi: number };
+
+export type TextRun = Geometry & { text: string };
+
+export interface TextTarget {
+  start: number;
+  end: number;
+  replacement: string;
+}
+
+/** Global offset where each page's text starts (from the ingest's globalMap). */
+function pageStarts(globalMap: Array<{ pageIndex: number; offsetInPage: number }>): Map<number, number> {
+  const starts = new Map<number, number>();
+  globalMap.forEach((gm, g) => {
+    if (gm.offsetInPage === 0 && !starts.has(gm.pageIndex)) starts.set(gm.pageIndex, g);
+  });
+  return starts;
+}
+
+/**
+ * Each character of the document text as it reads after cleaning: itself,
+ * nothing (inside a removed detail), or the whole replacement (at the first
+ * character of a removed detail).
+ */
+function cleanedChars(length: number, targets: TextTarget[]): (g: number, ch: string) => string {
+  const cover = new Int32Array(length).fill(-1);
+  targets.forEach((t, i) => cover.fill(i, Math.max(0, t.start), Math.min(length, t.end)));
+  const written = new Set<number>();
+  return (g, ch) => {
+    const i = cover[g];
+    if (i < 0) return ch;
+    if (written.has(i)) return '';
+    written.add(i);
+    return targets[i].replacement || '';
+  };
+}
+
+/** OCR words with their character range in the page text (same walk as wordBoxesForRange). */
+function wordRanges(page: { text: string; words: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number } }> }) {
+  const out: Array<{ s: number; e: number; bbox: { x0: number; y0: number; x1: number; y1: number } }> = [];
+  let cursor = 0;
+  for (const w of page.words) {
+    const token = w.text.trim();
+    if (!token) continue;
+    const s = page.text.indexOf(token, cursor);
+    if (s < 0) continue;
+    cursor = s + token.length;
+    out.push({ s, e: cursor, bbox: w.bbox });
+  }
+  return out;
+}
+
+/** Cleaned text runs for a typed PDF: one per text item, one per picture word. */
+export function typedTextRuns(ingest: PdfIngest, targets: TextTarget[]): TextRun[] {
+  const clean = cleanedChars(ingest.fullText.length, targets);
+  const starts = pageStarts(ingest.globalMap);
+  const runs: TextRun[] = [];
+  for (const page of ingest.pages) {
+    const base = starts.get(page.pageIndex);
+    if (base === undefined) continue;
+    const itemText = page.items.map(() => '');
+    const pic = page.pictures;
+    const picOut: string[] = pic ? new Array(pic.page.text.length).fill('') : [];
+    for (let k = 0; k < page.text.length; k++) {
+      const cm = page.charMap[k];
+      if (!cm) continue;
+      const out = clean(base + k, page.text[k]);
+      if (cm.itemIdx >= 0) {
+        if (cm.offsetInItem < page.items[cm.itemIdx].str.length || out !== page.text[k]) itemText[cm.itemIdx] += out;
+      } else if (cm.offsetInItem >= 0 && pic) picOut[cm.offsetInItem] = out;
+    }
+    page.items.forEach((item, i) => {
+      const text = itemText[i].replace(/\s+/g, ' ').trim();
+      const quad = text && item.str.trim() ? itemQuad(item, 0, item.str.length, measureByCount) : null;
+      if (quad) runs.push({ pageIndex: page.pageIndex, quad, text });
+    });
+    if (pic) {
+      for (const r of wordRanges(pic.page)) {
+        const text = picOut.slice(r.s, r.e).join('').trim();
+        if (text) runs.push({ pageIndex: page.pageIndex, box: r.bbox, dpi: pic.page.ocrDpi, text });
+      }
+    }
+  }
+  return runs;
+}
+
+/** Cleaned text runs for a scanned PDF: one per OCR word. */
+export function scannedTextRuns(ingest: ScannedPdfIngest, targets: TextTarget[]): TextRun[] {
+  const clean = cleanedChars(ingest.fullText.length, targets);
+  const starts = pageStarts(ingest.globalMap);
+  const runs: TextRun[] = [];
+  for (const page of ingest.pages) {
+    const base = starts.get(page.pageIndex);
+    if (base === undefined) continue;
+    for (const r of wordRanges(page)) {
+      let text = '';
+      for (let k = r.s; k < r.e; k++) text += clean(base + k, page.text[k]);
+      text = text.trim();
+      if (text) runs.push({ pageIndex: page.pageIndex, box: r.bbox, dpi: page.ocrDpi, text });
+    }
+  }
+  return runs;
+}
+
+/** Turn runs into positions on the output page (points, origin bottom-left). */
+function placeRuns(runs: TextRun[], vp1: Viewport | undefined): PlacedText[] {
+  if (!vp1) return [];
+  const out: PlacedText[] = [];
+  for (const run of runs) {
+    const [p0, p1, , p3] = toCanvas(run, vp1, 1); // bottom-left, bottom-right, top-right, top-left
+    const width = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const height = Math.hypot(p3[0] - p0[0], p3[1] - p0[1]);
+    if (!(width > 0) || !(height > 0)) continue;
+    const typed = 'quad' in run;
+    // Typed quads reach 0.28 em below the baseline and 1.02 em above it.
+    const size = typed ? height / 1.3 : height * 0.85;
+    const drop = typed ? size * 0.28 : height * 0.2;
+    const ux = (p3[0] - p0[0]) / height;
+    const uy = (p3[1] - p0[1]) / height;
+    const bx = p0[0] + ux * drop;
+    const by = p0[1] + uy * drop;
+    out.push({
+      text: run.text,
+      x: bx,
+      y: vp1.height - by,
+      size,
+      angle: (Math.atan2(-(p1[1] - p0[1]), p1[0] - p0[0]) * 180) / Math.PI,
+      width,
+    });
+  }
+  return out;
+}
+
+/**
+ * After the read-back check boxed extra words: take those words out of the
+ * text layer too (the run that overlaps each new box).
+ */
+export function scrubRuns(runs: TextRun[], boxed: ScannedPixelMask[], viewports: Viewport[]): TextRun[] {
+  const rect = (g: Geometry) => {
+    const vp = viewports[g.pageIndex];
+    if (!vp) return null;
+    const pts = toCanvas(g, vp, 1);
+    return {
+      x0: Math.min(...pts.map((p) => p[0])),
+      y0: Math.min(...pts.map((p) => p[1])),
+      x1: Math.max(...pts.map((p) => p[0])),
+      y1: Math.max(...pts.map((p) => p[1])),
+    };
+  };
+  return runs.map((run) => {
+    const r = rect(run);
+    if (!r) return run;
+    let text = run.text;
+    for (const b of boxed) {
+      if (b.pageIndex !== run.pageIndex) continue;
+      const q = rect(b);
+      if (!q || q.x1 < r.x0 || q.x0 > r.x1 || q.y1 < r.y0 || q.y0 > r.y1) continue;
+      const word = b.original.trim();
+      const i = word ? text.toLowerCase().indexOf(word.toLowerCase()) : -1;
+      text = i >= 0 ? text.slice(0, i) + '[REMOVED]' + text.slice(i + word.length) : '[REMOVED]';
+    }
+    return text === run.text ? run : { ...run, text };
+  });
+}
+
+/* ----------------------------------------------------------------------------
+ * Resource limits and recovery
+ * --------------------------------------------------------------------------*/
+
+/** Largest page drawn at once (~96 MB of pixels): A4 at 216 dpi is ~4.5 M. */
+export const MAX_PAGE_PIXELS = 24_000_000;
+
+/** The scale to draw a page at, lowered only for very large pages. */
+export function cappedScale(vp1: { width: number; height: number }, scale: number): number {
+  const max = Math.sqrt(MAX_PAGE_PIXELS / Math.max(1, vp1.width * vp1.height));
+  return Math.min(scale, max);
+}
+
+/**
+ * Run once more after a failure that may be temporary (a canvas the browser
+ * could not allocate, a lost worker). Cancellation is never retried; a
+ * second failure is reported as a plain-language error.
+ */
+export async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (signal?.aborted || (e as Error)?.name === 'AbortError') throw e;
+    await new Promise((r) => setTimeout(r, 100));
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+    try {
+      return await fn();
+    } catch {
+      throw new Error(
+        'A page could not be drawn or read on this device (the browser ran out of memory or a worker stopped). No PDF was made. Close other tabs and try again, or split the PDF into smaller files.'
+      );
+    }
+  }
 }

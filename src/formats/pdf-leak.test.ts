@@ -126,8 +126,8 @@ describe('safe PDF output', () => {
     const start = ingest.fullText.indexOf(CANARY);
     const masks = typedMasks(ingest, [{ start, end: start + CANARY.length, replacement: '[NAME-0001]' }]);
     expect(masks).toHaveLength(1);
-    const xs = masks[0].quad.map((p) => p[0]);
-    const ys = masks[0].quad.map((p) => p[1]);
+    const xs = (masks[0] as import("@/formats/pdf-safe").PdfMask).quad.map((p: number[]) => p[0]);
+    const ys = (masks[0] as import("@/formats/pdf-safe").PdfMask).quad.map((p: number[]) => p[1]);
     // "Patient: " is drawn from x=72 at 12pt; the name starts well right of it.
     expect(Math.min(...xs)).toBeGreaterThan(100);
     expect(Math.min(...ys)).toBeLessThan(760); // covers descenders below the baseline
@@ -145,5 +145,73 @@ describe('safe PDF output', () => {
     expect(stillReadable('Anna Zqxwarden', n('[Person 1]'), '[Person 1]')).toBe(false);
     // A word shared with the replacement is not a leak.
     expect(stillReadable('Person Zqx', n('[Person 1]'), '[Person 1]')).toBe(false);
+  });
+});
+
+describe('cleaned text layer', () => {
+  it('holds only the cleaned text, and the final check accepts it', async () => {
+    const { typedTextRuns, assembleImagePdf, verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const { runRules } = await import('@/engine/detect');
+    const ingest = await ingestForTest(await makeCanaryPdf());
+    const start = ingest.fullText.indexOf(CANARY);
+    const runs = typedTextRuns(ingest, [{ start, end: start + CANARY.length, replacement: '[NAME-0001]' }]);
+    const joined = runs.map((r) => r.text).join(' ');
+    expect(joined).toContain('[NAME-0001]');
+    expect(joined).toContain('metformin');
+    expect(joined).not.toContain('Zqx');
+    const out = await assembleImagePdf([
+      {
+        widthPt: 595,
+        heightPt: 842,
+        bytes: PNG_1PX,
+        kind: 'png',
+        text: runs.map((r, i) => ({ text: r.text, x: 72, y: 760 - i * 20, size: 12, angle: 0, width: 400 })),
+      },
+    ]);
+    const text = await pdfText(out);
+    expect(text).toContain('[NAME-0001]');
+    expect(text).not.toContain('Zqx');
+    const ok = await verifyFinalPdf(out, {
+      pageCount: 1,
+      originals: [CANARY],
+      textLayer: true,
+      replacements: ['[NAME-0001]'],
+      findIdentifiers: (t) => runRules(t).filter((s) => s.category !== 'QUASI'),
+    });
+    expect(ok.problems).toEqual([]);
+  });
+
+  it('blocks a text layer that still holds a removed detail or a new identifier', async () => {
+    const { assembleImagePdf, verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const { runRules } = await import('@/engine/detect');
+    const out = await assembleImagePdf([
+      {
+        widthPt: 595,
+        heightPt: 842,
+        bytes: PNG_1PX,
+        kind: 'png',
+        text: [
+          { text: 'Patient Zqxwarden Plumtree', x: 72, y: 700, size: 12, angle: 0, width: 300 },
+          { text: 'Call 07700 900123', x: 72, y: 680, size: 12, angle: 0, width: 300 },
+        ],
+      },
+    ]);
+    const check = await verifyFinalPdf(out, {
+      pageCount: 1,
+      originals: [CANARY],
+      textLayer: true,
+      replacements: [],
+      findIdentifiers: (t) => runRules(t).filter((s) => s.category !== 'QUASI'),
+    });
+    expect(check.passed).toBe(false);
+    expect(check.problems.join(' ')).toMatch(/still in the PDF's text/);
+    expect(check.problems.join(' ')).toMatch(/text layer/);
+  });
+
+  it('rejects an embedded font even with a text layer', async () => {
+    const { verifyFinalPdf } = await import('@/formats/pdf-safe');
+    // The canary PDF embeds a standard font, but also has title/author and real text.
+    const check = await verifyFinalPdf(await makeCanaryPdf(), { pageCount: 1, originals: [CANARY], textLayer: true });
+    expect(check.passed).toBe(false);
   });
 });

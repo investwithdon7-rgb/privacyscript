@@ -159,8 +159,17 @@ export async function recogniseCanvas(
   canvas: HTMLCanvasElement
 ): Promise<Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>> {
   const abs = (p: string) => new URL(asset(p), window.location.origin).href;
-  const pool = await acquirePool('eng', 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
-  const ocr = await pool.workers[0].recognize(canvas);
+  const get = () => acquirePool('eng', 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
+  let pool = await get();
+  let ocr;
+  try {
+    ocr = await pool.workers[0].recognize(canvas);
+  } catch {
+    // A crashed or stuck worker: start a fresh one and try once more.
+    await destroyPool(pool);
+    pool = await get();
+    ocr = await pool.workers[0].recognize(canvas);
+  }
   return (ocr.data.words ?? []).map((w) => ({ text: w.text, bbox: w.bbox, confidence: w.confidence }));
 }
 

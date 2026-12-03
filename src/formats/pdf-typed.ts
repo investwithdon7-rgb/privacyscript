@@ -35,6 +35,7 @@
  */
 
 import { PDFDocument, rgb, StandardFonts, type PDFFont } from 'pdf-lib';
+import type { ScannedPdfPage } from '@/formats/pdf-scanned';
 
 export type RedactionStyle = 'invisible' | 'highlight' | 'blackbar';
 
@@ -47,6 +48,8 @@ export interface PdfPageText {
   items: PdfTextItem[];
   width: number;
   height: number;
+  /** Text read from pictures on this page (see `withPictureText`). */
+  pictures?: { offset: number; page: ScannedPdfPage };
 }
 
 export interface PdfTextItem {
@@ -171,6 +174,32 @@ export async function ingestPdf(bytes: ArrayBuffer): Promise<PdfIngest> {
     originalBytes: bytes,
     dominantFontFamily: deriveDominantFontFamily(pages),
   };
+}
+
+/**
+ * Add text read (OCR) from pictures and drawn shapes on typed pages, so it
+ * goes through the same detection and review as the text layer. On each
+ * page it follows the typed text after a newline; its characters map to
+ * `itemIdx: -1` and their position in `pictures.page.text`.
+ */
+export function withPictureText(ingest: PdfIngest, read: Map<number, ScannedPdfPage>): PdfIngest {
+  if (read.size === 0) return ingest;
+  let fullText = '';
+  const globalMap: PdfIngest['globalMap'] = [];
+  const pages = ingest.pages.map((p) => {
+    let page: PdfPageText = p;
+    const pic = read.get(p.pageIndex);
+    if (pic && pic.text.trim()) {
+      const offset = p.text.length + 1;
+      const charMap = [...p.charMap, { itemIdx: -1, offsetInItem: -1 }];
+      for (let k = 0; k < pic.text.length; k++) charMap.push({ itemIdx: -1, offsetInItem: k });
+      page = { ...p, text: p.text + '\n' + pic.text, charMap, pictures: { offset, page: pic } };
+    }
+    for (let k = 0; k < page.text.length + 2; k++) globalMap.push({ pageIndex: page.pageIndex, offsetInPage: k });
+    fullText += page.text + '\n\n';
+    return page;
+  });
+  return { ...ingest, pages, fullText, globalMap };
 }
 
 /* ----------------------------------------------------------------------------
