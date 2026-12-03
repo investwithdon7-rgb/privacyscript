@@ -9,20 +9,16 @@
  * across its worker, so a 20-page document opens 5-8× faster than the old
  * sequential loop.
  *
- * Reconstruct
- * -----------
- * pdf-lib loads the original PDF. For each detected span we draw a rectangle
- * over the original text and write the replacement token on top.
+ * Output
+ * ------
+ * Not built here. pdf-safe.ts draws each page to pixels, paints the boxes in
+ * and makes a new PDF from those pictures, copying nothing from the original.
+ * The overlay below is kept only to demonstrate its defect in a test.
  *
- *   Style (caller-selectable):
- *     'invisible' — white fill, no border, replacement text in dark ink.
- *                   DEFAULT. Output looks like the original page apart from
- *                   the substituted tokens.
- *     'highlight' — pale-indigo fill with a thin border, dark text. Helpful
- *                   for review workflows where the reviewer needs to spot
- *                   redactions at a glance.
- *     'blackbar'  — solid black fill, white text. Classic "redacted document"
- *                   appearance for legal disclosure.
+ *   Styles (used by pdf-safe.ts):
+ *     'invisible' — white fill, replacement text in dark ink. DEFAULT.
+ *     'highlight' — pale-indigo fill.
+ *     'blackbar'  — solid black fill, white text.
  *
  *   Font matching:
  *     Scans the original document's text items, identifies the dominant
@@ -61,6 +57,8 @@ export interface PdfTextItem {
   height: number;
   /** Resolved font family string from pdf.js styles map, lower-case. */
   fontName?: string;
+  /** pdf.js marks the last run of a line. */
+  eol?: boolean;
 }
 
 export interface PdfIngest {
@@ -120,6 +118,7 @@ export async function ingestPdf(bytes: ArrayBuffer): Promise<PdfIngest> {
             width: it.width as number,
             height: it.height as number,
             fontName: (fontFamily ?? refName ?? '').toLowerCase() || undefined,
+            eol: Boolean(it.hasEOL),
           };
         });
       return { pageNum, items, viewport };
@@ -139,8 +138,10 @@ export async function ingestPdf(bytes: ArrayBuffer): Promise<PdfIngest> {
         charMap.push({ itemIdx: idx, offsetInItem: c });
       }
       pageText += item.str;
-      // Join items with a space so identifiers don't fuse across items.
-      pageText += ' ';
+      // Join items with a space so identifiers don't fuse across items, and
+      // end lines with a newline so rules can't run one line into the next
+      // ("…Hospital Patient: …" read as one long name).
+      pageText += item.eol ? '\n' : ' ';
       charMap.push({ itemIdx: idx, offsetInItem: item.str.length });
     });
 
@@ -229,13 +230,17 @@ export interface PdfRedaction {
 }
 
 /**
+ * UNSAFE — DO NOT USE FOR OUTPUT. Kept only so a regression test can show
+ * the defect it had: the original text and document details stay in the
+ * file under the boxes. Real output is built by `renderSafePdf` (pdf-safe.ts).
+ *
  * Build a redacted PDF. Returns a Uint8Array suitable for download.
  *
  * `style` defaults to 'invisible' so the redacted document looks like the
  * original — the user's #1 ask. Set to 'highlight' or 'blackbar' when the
  * downstream consumer needs the redactions to be visually obvious.
  */
-export async function reconstructPdf(
+export async function unsafeLegacyOverlayPdf(
   ingest: PdfIngest,
   redactions: PdfRedaction[],
   style: RedactionStyle = 'invisible'

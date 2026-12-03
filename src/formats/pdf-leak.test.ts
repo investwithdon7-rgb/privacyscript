@@ -1,0 +1,149 @@
+/**
+ * Reproduction of the PDF overlay defect (engine 0.2.0) with synthetic
+ * canaries only. The old typed-PDF path drew a box over each identifier but
+ * left the original text, and the original metadata, inside the file.
+ */
+import { describe, it, expect } from 'vitest';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type { PdfIngest } from '@/formats/pdf-typed';
+
+const CANARY = 'Zqxwarden Plumtree';
+const META = 'Zqxmeta Titlecanary';
+
+export async function makeCanaryPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([595, 842]);
+  page.drawText(`Patient: ${CANARY}`, { x: 72, y: 760, size: 12, font });
+  page.drawText('Diagnosis: type 2 diabetes, metformin 500 mg.', { x: 72, y: 730, size: 12, font });
+  doc.setTitle(META);
+  doc.setAuthor(META);
+  return doc.save();
+}
+
+/** Read a PDF the way any viewer's "copy text" does. */
+export async function pdfText(bytes: Uint8Array): Promise<string> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+  let text = '';
+  for (let i = 1; i <= doc.numPages; i++) {
+    const tc = await (await doc.getPage(i)).getTextContent();
+    text += tc.items.map((it) => ('str' in it ? it.str : '')).join(' ') + '\n';
+  }
+  return text;
+}
+
+/** Same shape ingestPdf builds, read with the Node build of pdf.js. */
+export async function ingestForTest(bytes: Uint8Array): Promise<PdfIngest> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
+  const pages: PdfIngest['pages'] = [];
+  const globalMap: PdfIngest['globalMap'] = [];
+  let fullText = '';
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const vp = page.getViewport({ scale: 1 });
+    const tc = await page.getTextContent();
+    const items = (tc.items as any[]).filter((it) => 'str' in it).map((it) => ({
+      str: it.str as string, transform: it.transform as number[], width: it.width as number, height: it.height as number, eol: Boolean(it.hasEOL),
+    }));
+    let text = '';
+    const charMap: PdfIngest['pages'][number]['charMap'] = [];
+    items.forEach((it, idx) => {
+      for (let c = 0; c <= it.str.length; c++) charMap.push({ itemIdx: idx, offsetInItem: c });
+      text += it.str + (it.eol ? '\n' : ' ');
+    });
+    pages.push({ pageIndex: n - 1, text, charMap, items, width: vp.width, height: vp.height });
+    for (let k = 0; k < text.length + 2; k++) globalMap.push({ pageIndex: n - 1, offsetInPage: k });
+    fullText += text + '\n\n';
+  }
+  return { pages, fullText, globalMap, originalBytes: bytes.slice().buffer, dominantFontFamily: 'sans' };
+}
+
+describe('old typed-PDF overlay (engine 0.2.0)', () => {
+  it('leaves the original text and metadata in the file', async () => {
+    const { unsafeLegacyOverlayPdf: reconstructPdf } = await import('@/formats/pdf-typed');
+    const src = await makeCanaryPdf();
+    const ingest = await ingestForTest(src);
+    const start = ingest.fullText.indexOf(CANARY);
+    expect(start).toBeGreaterThan(-1);
+    const out = await reconstructPdf(ingest, [
+      { pageIndex: 0, start, end: start + CANARY.length, replacement: '[NAME-0001]' },
+    ]);
+    const text = await pdfText(out);
+    expect(text).toContain('[NAME-0001]'); // the replacement is drawn…
+    expect(text).toContain(CANARY); // …but the original is still there
+    const loaded = await PDFDocument.load(out);
+    expect(loaded.getTitle()).toBe(META);
+  });
+});
+
+const PNG_1PX = Uint8Array.from(
+  atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'),
+  (c) => c.charCodeAt(0)
+);
+
+describe('safe PDF output', () => {
+  it('the final-file check rejects the old overlay output', async () => {
+    const { unsafeLegacyOverlayPdf: reconstructPdf } = await import('@/formats/pdf-typed');
+    const { verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const src = await makeCanaryPdf();
+    const ingest = await ingestForTest(src);
+    const start = ingest.fullText.indexOf(CANARY);
+    const old = await reconstructPdf(ingest, [
+      { pageIndex: 0, start, end: start + CANARY.length, replacement: '[NAME-0001]' },
+    ]);
+    const check = await verifyFinalPdf(old, { pageCount: 1, originals: [CANARY] });
+    expect(check.passed).toBe(false);
+    expect(check.problems.join(' ')).toMatch(/still in the PDF's text/);
+    expect(check.problems.join(' ')).toMatch(/document detail/);
+    expect(check.problems.join(' ')).not.toContain('Zqx'); // problems never quote originals
+  });
+
+  it('a PDF made only of page pictures passes and carries nothing else', async () => {
+    const { assembleImagePdf, verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const out = await assembleImagePdf([
+      { widthPt: 595, heightPt: 842, bytes: PNG_1PX, kind: 'png' },
+      { widthPt: 842, heightPt: 595, bytes: PNG_1PX, kind: 'png' },
+    ]);
+    const check = await verifyFinalPdf(out, { pageCount: 2, originals: [CANARY] });
+    expect(check.problems).toEqual([]);
+    expect(await pdfText(out)).toBe('\n\n');
+    const loaded = await PDFDocument.load(out, { updateMetadata: false });
+    expect(loaded.getTitle()).toBeUndefined();
+    expect(loaded.getAuthor()).toBeUndefined();
+  });
+
+  it('a wrong page count blocks', async () => {
+    const { assembleImagePdf, verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const out = await assembleImagePdf([{ widthPt: 100, heightPt: 100, bytes: PNG_1PX, kind: 'png' }]);
+    expect((await verifyFinalPdf(out, { pageCount: 2, originals: [] })).passed).toBe(false);
+  });
+
+  it('places a box over exactly the identifier run, padded, never skipping silently', async () => {
+    const { typedMasks, UnplacedRedactionError } = await import('@/formats/pdf-safe');
+    const ingest = await ingestForTest(await makeCanaryPdf());
+    const start = ingest.fullText.indexOf(CANARY);
+    const masks = typedMasks(ingest, [{ start, end: start + CANARY.length, replacement: '[NAME-0001]' }]);
+    expect(masks).toHaveLength(1);
+    const xs = masks[0].quad.map((p) => p[0]);
+    const ys = masks[0].quad.map((p) => p[1]);
+    // "Patient: " is drawn from x=72 at 12pt; the name starts well right of it.
+    expect(Math.min(...xs)).toBeGreaterThan(100);
+    expect(Math.min(...ys)).toBeLessThan(760); // covers descenders below the baseline
+    expect(Math.max(...ys)).toBeGreaterThan(768); // and capitals above it
+    expect(() =>
+      typedMasks({ ...ingest, globalMap: [] }, [{ start, end: start + 5, replacement: 'x' }])
+    ).toThrow(UnplacedRedactionError);
+  });
+
+  it('reads a removed detail back from OCR text, ignoring the replacement', async () => {
+    const { stillReadable, normaliseForMatch: n } = await import('@/formats/pdf-safe');
+    expect(stillReadable('Anna Zqxwarden', n('[NAME-1A2B] Zqxwar'), '[NAME-1A2B]')).toBe(false);
+    expect(stillReadable('Anna Zqxwarden', n('[NAME-1A2B] zqxwarden'), '[NAME-1A2B]')).toBe(true);
+    expect(stillReadable('943 476 5919', n('[NHS-01] 943 476 5919'), '[NHS-01]')).toBe(true);
+    expect(stillReadable('Anna Zqxwarden', n('[Person 1]'), '[Person 1]')).toBe(false);
+    // A word shared with the replacement is not a leak.
+    expect(stillReadable('Person Zqx', n('[Person 1]'), '[Person 1]')).toBe(false);
+  });
+});

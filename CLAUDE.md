@@ -183,8 +183,8 @@ Every record goes through these stages in order. Each stage is independently log
 | Plain text (.txt) | Direct | String replacement | Full support v1 |
 | FHIR R4 JSON | fhir.js | Field-level replacement, re-serialise | Full support v1 |
 | HL7 v2 | Custom parser | Pipe-delimited field replacement | Full support v1 |
-| Typed PDF | pdf.js extract → process → pdf-lib rebuild | Text layer replacement preserving layout | v1 |
-| Scanned PDF (image) | Tesseract.js OCR → process → overlay | v1 with optimisation (see below) | v1 |
+| Typed PDF | pdf.js extract → process | New PDF from painted page pictures (see PDF output) | v1 |
+| Scanned PDF (image) | Tesseract.js OCR → process | New PDF from painted page pictures (see PDF output) | v1 |
 | DOCX | mammoth.js → text → process → reassemble OR export to MD/HTML | User chooses output format | v1 |
 | HL7 FHIR XML | xml2js + FHIR logic | v2 | |
 | CSV (records + survey exports) | Papa Parse | Column plan + span engine, see Survey datasets | v1 |
@@ -271,9 +271,16 @@ Tesseract.js is the bottleneck. To make it usable, the v1 pipeline uses these te
    document.
 7. **Cancellation** — user can abort a slow OCR run without losing already-processed pages.
 
-Output for scanned PDF: a new PDF with redaction boxes drawn over identifier locations
-(coordinate-based, since we have OCR bounding boxes), plus the extracted de-identified text
-as a separate searchable layer. Original image is not preserved — user is informed.
+### PDF output (typed and scanned) — `src/formats/pdf-safe.ts`
+
+Never draw over the original file: until 3 Dec 2026 the overlay rebuild left the original
+text, scans and document details inside the PDF (reproduced in `pdf-leak.test.ts`).
+Now each page is drawn to pixels with pdf.js, opaque boxes are painted in (pixels read back
+to prove it), and a brand-new PDF is made from those pictures only. Form fields and comments
+are not drawn (their words were never checked) and the user is told how many were left out.
+Before download the final bytes are reopened: structure check (only pages and pictures; no
+text, fonts, forms, attachments, metadata) and an OCR read of every box area. Any failure,
+or a detail that cannot be placed on the page, blocks the file. No selectable text layer yet.
 
 ### DOCX dual output
 
