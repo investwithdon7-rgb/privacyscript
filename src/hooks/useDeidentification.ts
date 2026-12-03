@@ -1219,9 +1219,11 @@ async function safePdfOutput(
   /** Values the user marked as not identifying: never re-boxed by the check. */
   allowed: string[] = [],
   /** Cleaned text for the invisible, selectable text layer. */
-  textRuns: import('@/formats/pdf-safe').TextRun[] = []
+  textRuns: import('@/formats/pdf-safe').TextRun[] = [],
+  /** The cleaned document text (what the PDF should say). */
+  cleanedText = ''
 ): Promise<{ bytes: Uint8Array; notes: string[] }> {
-  const { renderSafePdf, verifyFinalPdf, readBackFinalPdf, scrubRuns } = await import('@/formats/pdf-safe');
+  const { renderSafePdf, verifyFinalPdf, readBackFinalPdf, scrubRuns, normaliseForMatch } = await import('@/formats/pdf-safe');
   const { recogniseCanvas } = await import('@/formats/pdf-scanned');
   const progress = (p: { stage: 'drawing' | 'checking'; page: number; pages: number }) =>
     updateSession({
@@ -1244,7 +1246,11 @@ async function safePdfOutput(
     // Read every finished page back. Anything found outside the boxes is
     // boxed and the file rebuilt once; a second finding blocks the file.
     for (let attempt = 0; ; attempt++) {
-      const originals = [...new Set(all.map((m) => m.original))];
+      // Removed details that occur nowhere in the cleaned text: none may be in
+      // the PDF's text. (A word removed in one place and deliberately kept in
+      // another is the detection's decision, not a leak of the PDF.)
+      const cleanNorm = normaliseForMatch(cleanedText);
+      const originals = [...new Set(masks.map((m) => m.original))].filter((o) => !cleanNorm.includes(normaliseForMatch(o)));
       const structure = await verifyFinalPdf(made.bytes, {
         pageCount: made.pageCount,
         originals,
@@ -1255,6 +1261,7 @@ async function safePdfOutput(
       if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
       const read = await readBackFinalPdf(made.bytes, all, made.viewports, recogniseCanvas, {
         allowed,
+        keptText: cleanedText,
         findIdentifiers,
         onProgress: progress,
         signal,
@@ -1369,7 +1376,7 @@ async function reconstructOutput(
       const { typedMasks, canvasMeasurer, typedTextRuns } = await import('@/formats/pdf-safe');
       const targets = pdfTargets(replacement);
       const masks = typedMasks(parsed, targets, canvasMeasurer());
-      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 2, kind: 'png' }, userKeptTexts(), typedTextRuns(parsed, targets));
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 2, kind: 'png' }, userKeptTexts(), typedTextRuns(parsed, targets), replacement.text);
       return { bytesOutput: out.bytes, notes: out.notes };
     }
     case 'PDF_SCANNED': {
@@ -1389,7 +1396,7 @@ async function reconstructOutput(
       });
       const masks = scannedMasks(parsed, targets);
       // Scans are photographs of paper: JPEG keeps the file a sensible size.
-      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 200 / 72, kind: 'jpg' }, userKeptTexts(), scannedTextRuns(parsed, pdfTargets(replacement)));
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 200 / 72, kind: 'jpg' }, userKeptTexts(), scannedTextRuns(parsed, pdfTargets(replacement)), replacement.text);
       return { bytesOutput: out.bytes, notes: out.notes };
     }
     default:

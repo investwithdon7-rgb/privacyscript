@@ -215,3 +215,40 @@ describe('cleaned text layer', () => {
     expect(check.passed).toBe(false);
   });
 });
+
+describe('text read from pictures on typed pages', () => {
+  it('joins the page text, gets boxes from OCR word positions, and cleans the text layer', async () => {
+    const { withPictureText } = await import('@/formats/pdf-typed');
+    const { typedMasks, typedTextRuns } = await import('@/formats/pdf-safe');
+    const ingest = await ingestForTest(await makeCanaryPdf());
+    const words = [
+      { text: 'Stamp:', bbox: { x0: 100, y0: 900, x1: 220, y1: 940 }, confidence: 90 },
+      { text: 'Zqxpicture', bbox: { x0: 240, y0: 900, x1: 440, y1: 940 }, confidence: 90 },
+      { text: 'Canary', bbox: { x0: 460, y0: 900, x1: 580, y1: 940 }, confidence: 90 },
+    ];
+    const pic = { pageIndex: 0, text: 'Stamp: Zqxpicture Canary', words, width: 595, height: 842, ocrDpi: 250, confidence: 90 };
+    const withPics = withPictureText(ingest, new Map([[0, pic]]));
+    const start = withPics.fullText.indexOf('Zqxpicture Canary');
+    expect(start).toBeGreaterThan(withPics.fullText.indexOf('metformin'));
+    const target = { start, end: start + 'Zqxpicture Canary'.length, replacement: '[NAME-0002]' };
+    const masks = typedMasks(withPics, [target]);
+    expect(masks).toHaveLength(1);
+    const m = masks[0] as import('@/formats/pdf-safe').ScannedPixelMask;
+    expect(m.dpi).toBe(250);
+    expect(m.box.x0).toBeLessThan(240);
+    expect(m.box.x1).toBeGreaterThan(580);
+    const runs = typedTextRuns(withPics, [target]);
+    const all = runs.map((r) => r.text).join(' ');
+    expect(all).toContain('[NAME-0002]');
+    expect(all).not.toContain('Zqxpicture');
+    expect(all).toContain('Stamp:');
+  });
+
+  it('takes boxed words out of the text layer', async () => {
+    const { scrubRuns } = await import('@/formats/pdf-safe');
+    const vp = { width: 595, height: 842, convertToViewportPoint: (x: number, y: number) => [x, 842 - y] };
+    const runs = [{ pageIndex: 0, box: { x0: 0, y0: 0, x1: 300, y1: 40 }, dpi: 72, text: 'Call 07700 900999 today' }];
+    const boxed = [{ pageIndex: 0, box: { x0: 50, y0: 0, x1: 200, y1: 40 }, dpi: 72, replacement: '[REMOVED]', original: '07700 900999' }];
+    expect(scrubRuns(runs, boxed, [vp])[0].text).toBe('Call [REMOVED] today');
+  });
+});

@@ -198,6 +198,13 @@ Cross-format options:
 - **Study word list** (`src/engine/wordlist.ts`): user terms hidden in every file; in tab memory only, saved/loaded as a text file by the user.
 - **Realistic replacements** (`src/engine/surrogate.ts`): optional fake names/places/numbers (reserved fictional ranges); same person = same fake across the session; key file maps them back in pseudonymise mode. Codes stay the default.
 - **Connections panel** (`NetworkLedger.tsx`): hosts the tab fetched from, read from the browser's resource timing.
+- **Names repeated across the document** (`detect.ts` `nameMentions`): a name found by a rule or the
+  model at ≥ 90% is hidden at every other mention, plus distinctive parts of a full name (4+
+  letters, capitalised, never lower case in the text, not a title/heading/drug ending). What
+  the user confirms or marks is repeated exactly (`exactMentions`). Transcripts keep their own.
+- **Line-aware address blocks** (`addressBlockSpans`): institution rules stop at line breaks;
+  the name line above a hospital line, the town line below it and a letter's place-and-date
+  line ("Gießen, 15.07.2026") get their own spans.
 
 ### Survey datasets (CSV / XLSX) — `src/engine/tabular.ts`
 
@@ -274,13 +281,29 @@ Tesseract.js is the bottleneck. To make it usable, the v1 pipeline uses these te
 ### PDF output (typed and scanned) — `src/formats/pdf-safe.ts`
 
 Never draw over the original file: until 3 Dec 2026 the overlay rebuild left the original
-text, scans and document details inside the PDF (reproduced in `pdf-leak.test.ts`).
-Now each page is drawn to pixels with pdf.js, opaque boxes are painted in (pixels read back
-to prove it), and a brand-new PDF is made from those pictures only. Form fields and comments
-are not drawn (their words were never checked) and the user is told how many were left out.
-Before download the final bytes are reopened: structure check (only pages and pictures; no
-text, fonts, forms, attachments, metadata) and an OCR read of every box area. Any failure,
-or a detail that cannot be placed on the page, blocks the file. No selectable text layer yet.
+text, scans and document details inside the PDF (reproduced in `pdf-leak.test.ts`; users are
+told on the start page and with every PDF that older cleaned PDFs are unsafe). Never fall back
+to it.
+
+- **Ingest**: text layer from pdf.js (lines end with `
+`). Pictures, stamps and drawn text on
+  typed pages (`pdf-pictures.ts`): the page is drawn with typed text painted out; if ink is
+  left, it is OCR'd at 250 dpi and appended to the page text (`withPictureText`, chars map to
+  `itemIdx -1`), so it goes through detection and review. Mostly-empty text layers route to
+  the scanned pipeline.
+- **Output**: each page drawn to pixels, opaque boxes painted in (pixels read back to prove
+  it; all boxes before any code text), brand-new PDF from those pictures only (PNG typed,
+  JPEG scans). Form fields/comments are not drawn; the audit log counts them. Invisible
+  selectable text layer built only from the cleaned text (standard Helvetica, nothing
+  embedded; unencodable chars → "?").
+- **Final checks before any download**: structure (only pages, pictures, standard fonts,
+  opacity states; no metadata, forms, attachments, embedded fonts); text layer holds no
+  removed detail and no rule hit that isn't a replacement; every page read back with OCR at
+  216 dpi: no box shows its detail, no removed word appears elsewhere, the rules find
+  nothing new. New finds are boxed as [REMOVED] once and the file rebuilt; a second find,
+  an unplaceable detail or any failure blocks the file.
+- **Resources**: pages one at a time; 24 M pixel cap per page; failed draw/OCR retried once
+  with fresh resources; crashed OCR worker restarted; Cancel aborts all PDF work.
 
 ### DOCX dual output
 

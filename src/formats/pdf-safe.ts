@@ -728,6 +728,8 @@ export async function readBackFinalPdf(
   recognise: RecogniseFn,
   opts: {
     allowed?: string[];
+    /** The cleaned document text: words in it are meant to stay. */
+    keptText?: string;
     findIdentifiers?: (text: string) => Array<{ start: number; end: number; label: string }>;
     onProgress?: (p: SafePdfProgress) => void;
     signal?: AbortSignal;
@@ -736,10 +738,12 @@ export async function readBackFinalPdf(
   const pdfjs = await loadPdfjsAny();
   const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
   const allowed = new Set((opts.allowed ?? []).map(normaliseForMatch).filter((s) => s.length >= 3));
+  const keptWords = new Set((opts.keptText ?? '').split(/[^\p{L}\p{N}]+/u).map(normaliseForMatch).filter(Boolean));
   const removedWords = new Set<string>();
   for (const m of masks) {
     for (const w of m.original.split(/[^\p{L}\p{N}]+/u)) {
       const n = normaliseForMatch(w);
+      if (keptWords.has(n)) continue; // also used elsewhere and deliberately kept
       if (/^\d+$/.test(n) ? n.length >= 4 : n.length >= 4 && !COMMON_WORDS.has(n)) removedWords.add(n);
     }
   }

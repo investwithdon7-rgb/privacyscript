@@ -441,15 +441,26 @@ export function rawNerToSpans(
       continue;
     }
 
-    spans.push({
-      start: start + offset,
-      end: end + offset,
-      text: value,
-      label,
-      category: label === 'INSTITUTION' ? 'QUASI' : 'HIPAA',
-      source: 'ner',
-      confidence: g.score,
-    });
+    // The model reads a line break as a space, so an entity can run on into
+    // the next line ("Quillon Brackwasser ⏎ Clinical note …"). Split it at
+    // line breaks: each line's part is its own span.
+    let pieceStart = start;
+    for (const part of value.split('\n')) {
+      const s = pieceStart + (part.length - part.trimStart().length);
+      const e = pieceStart + part.trimEnd().length;
+      pieceStart += part.length + 1;
+      const t = text.slice(s, e);
+      if (t.length < 3 || NER_DOCUMENT_WORDS.has(t.toLowerCase())) continue;
+      spans.push({
+        start: s + offset,
+        end: e + offset,
+        text: t,
+        label,
+        category: label === 'INSTITUTION' ? 'QUASI' : 'HIPAA',
+        source: 'ner',
+        confidence: g.score,
+      });
+    }
   }
   return spans;
 }
