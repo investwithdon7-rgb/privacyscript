@@ -157,7 +157,223 @@ export function runRules(text: string): Span[] {
       });
     }
   }
-  return spans;
+  return [...spans, ...addressBlockSpans(text, spans)];
+}
+
+const NAME_TITLES = new Set(
+  ('dr dr. mr mrs ms miss prof prof. professor sir dame nurse rev dhr mevr mw mevrouw meneer herr herrn frau sr sra srta ' +
+    'dra señor señora mme mlle madame monsieur sig signor signora pt pat patient patientin arzt ärztin oberarzt ' +
+    'oberärztin assistenzarzt assistenzärztin chefarzt chefärztin vertretungsarzt vertretungsärztin stationsarzt ' +
+    'stationsärztin physiotherapeut physiotherapeutin angehöriger angehörige').split(' ')
+);
+// Drug-name endings and abstract-noun endings that no name part has.
+const NOT_A_NAME_PART =
+  /(?:cillin|cilline|mycin|mycine|azole|prazol|prazole|statin|statine|sartan|pril|olol|mab|nib|platin|platine|asone|tidine|apine|oxacin|oxacine|cycline|heit|keit|ation|tät|schaft|dienst|ción|logie|logía|ismus)$/u;
+
+/**
+ * NAME spans for further mentions of names already found: the full name
+ * (any spacing, any case) and each distinctive part on its own (4+ letters,
+ * written with a capital, never used in lower case in this text, not a
+ * title or heading word). Positions already covered are skipped.
+ */
+export function nameMentions(
+  text: string,
+  names: string[],
+  existing: Array<{ start: number; end: number }>
+): Span[] {
+  if (names.length === 0) return [];
+  const covered = new Uint8Array(text.length);
+  for (const r of existing) covered.fill(1, Math.max(0, r.start), Math.min(text.length, r.end));
+  const hits = (s: number, e: number) => {
+    for (let i = s; i < e; i++) if (covered[i]) return true;
+    return false;
+  };
+  const lower = new Set(text.match(/(?<![\p{L}])\p{Ll}[\p{L}'’]+/gu) ?? []);
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const patterns = new Map<string, RegExp>();
+  for (const raw of names) {
+    const name = raw.trim().replace(/\s+/g, ' ');
+    const words = name
+      .split(' ')
+      .map((w) => w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
+      .filter((w) => w && !NAME_TITLES.has(w.toLowerCase()));
+    if (words.length === 0) continue;
+    const full = words.join(' ');
+    if (words.length > 1 && full.length >= 5) {
+      patterns.set('F' + full.toLowerCase(), new RegExp(`(?<![\\p{L}\\p{N}])${words.map(esc).join('[\\s\\-]+')}(?![\\p{L}\\p{N}])`, 'giu'));
+    }
+    // A part alone only from a full name (first + last): a single word
+    // captured by a "Name:" field is too often a drug or a role.
+    if (words.length < 2) continue;
+    for (const w of words) {
+      if (w.length < 4 || !/^\p{Lu}/u.test(w) || w === w.toUpperCase()) continue;
+      const lw = w.toLowerCase();
+      if (lower.has(lw) || HEADING_WORDS.has(lw) || NAME_TITLES.has(lw) || NOT_A_NAME_PART.test(lw)) continue;
+      patterns.set('P' + w, new RegExp(`(?<![\\p{L}\\p{N}])${esc(w)}(?![\\p{L}\\p{N}])`, 'gu'));
+    }
+  }
+  const out: Span[] = [];
+  // Longest first, so a full name wins over its parts.
+  for (const re of Array.from(patterns.values()).sort((a, b) => b.source.length - a.source.length)) {
+    for (const m of text.matchAll(re)) {
+      const s = m.index ?? 0;
+      const e = s + m[0].length;
+      if (hits(s, e)) continue;
+      covered.fill(1, s, e);
+      out.push({ start: s, end: e, text: m[0], label: 'NAME', category: 'HIPAA', source: 'rule', confidence: 1 });
+    }
+  }
+  return out;
+}
+
+/**
+ * Every other mention of details the user confirmed or marked by hand
+ * ("Plumtree" confirmed once → hidden on every page), matched exactly (same
+ * capitals, whole words), with the confirmed span's label.
+ */
+export function exactMentions(
+  text: string,
+  confirmed: Array<{ text: string; label: IdentifierLabel; category: IdentifierCategory }>,
+  existing: Array<{ start: number; end: number }>
+): Span[] {
+  const covered = new Uint8Array(text.length);
+  for (const r of existing) covered.fill(1, Math.max(0, r.start), Math.min(text.length, r.end));
+  const out: Span[] = [];
+  const done = new Set<string>();
+  for (const c of [...confirmed].sort((a, b) => b.text.length - a.text.length)) {
+    const t = c.text.trim();
+    if (t.length < 3 || done.has(t)) continue;
+    done.add(t);
+    const re = new RegExp(
+      `(?<![\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')}(?![\\p{L}\\p{N}])`,
+      'gu'
+    );
+    for (const m of text.matchAll(re)) {
+      const s = m.index ?? 0;
+      const e = s + m[0].length;
+      let hit = false;
+      for (let i = s; i < e && !hit; i++) hit = covered[i] === 1;
+      if (hit) continue;
+      covered.fill(1, s, e);
+      out.push({ start: s, end: e, text: m[0], label: c.label, category: c.category, source: 'rule', confidence: 1 });
+    }
+  }
+  return out;
+}
+
+// Words that belong to an institution or letter heading, never to a person
+// or town on the neighbouring line.
+const HEADING_WORDS = new Set(
+  (
+    'hospital hospitals clinic clinics klinik klinikum kliniken krankenhaus department abteilung unit service services ' +
+    'administration centre center health healthcare nhs trust foundation medical university universität universitätsklinikum ' +
+    'hôpital clinique ziekenhuis ospedale station ambulanz praxis main campus site locations location contact kontakt ' +
+    'standorte telefon telephone tel fax email e-mail betreff subject re dear sehr guten liebe geachte estimado estimada ' +
+    'madame monsieur objet asunto referral reason report summary letter brief arztbrief entlassbrief notes clinical ' +
+    'nursing outpatient inpatient radiology cardiology neurology oncology pharmacy farmacia administrator consultant ' +
+    // departments, roles and section headings seen in letter heads
+    'nurse specialist technician doctor surgery laboratory diagnostic diagnostics information details status issue ' +
+    'building pharmacist junior registrar secretary receptionist coordinator therapist notaufnahme dienst labor ' +
+    'diagnostik versorgung einheit verwaltung patientenverwaltung befundbericht fachabteilung funktionsdiagnostik ' +
+    'einrichtung afdeling consultas externas medicina cirugía servicio centro laboratoire unité établissement ' +
+    'chirurgie pédiatrie pädiatrie dermatologie dermatologie kardiologie radiologie neurologie onkologie urologie ' +
+    'psychiatrie gynäkologie orthopädie innere'
+  ).split(' ')
+);
+const CAP_WORD = String.raw`\p{Lu}[\p{L}'’\-]+`;
+const INSTITUTION_WORDS = String.raw`(?:Klinikum|Krankenhaus|Klinik|Kliniken|Universitätsklinikum|Hospital|Hospitals|Clinic|Clinique|Hôpital|Ziekenhuis|Ospedale|Infirmary|Medical\s+Cent(?:er|re))`;
+const INSTITUTION_WORD_START = new RegExp(String.raw`^${INSTITUTION_WORDS}(?![\p{L}])`, 'u');
+const INSTITUTION_WORD_END = new RegExp(String.raw`(?:^|[\s\-])${INSTITUTION_WORDS}$`, 'u');
+const LINE_TAIL_RE = new RegExp(String.raw`((?:${CAP_WORD}[ \t]+){1,3}${CAP_WORD})[ \t]*$`, 'u');
+const LINE_HEAD_RE = new RegExp(
+  String.raw`^[ \t]*((?:${CAP_WORD}[ \t]+){0,3}${CAP_WORD})(?=[ \t]*(?:$|,|\d|\(|(?:Tel|Telefon|Phone|Fax)\b))`,
+  'u'
+);
+
+/**
+ * Address blocks: a hospital line is often preceded by the writer's name and
+ * followed by the town ("Consultant: Garry Thompson ⏎ Leicester General
+ * Hospital ⏎ Leicester, LE1 5WW"). Institution rules stop at line breaks
+ * (so they can't swallow the next field in a PDF), and these neighbours get
+ * their own spans instead: two to four capitalised words ending the nearest
+ * line before → a name; capitalised words starting the nearest line after
+ * and followed by nothing, a comma, a number or a phone label → a place (or
+ * a name, when two or more words fill the line). Blank lines between are
+ * skipped (up to two).
+ */
+function addressBlockSpans(text: string, spans: Span[]): Span[] {
+  const out: Span[] = [];
+  const seen = new Set<number>();
+  const isHeading = (run: string) =>
+    run.split(/[ \t]+/).some((w) => HEADING_WORDS.has(w.toLowerCase().replace(/[.:,]$/, '')));
+  const push = (start: number, run: string, label: IdentifierLabel) => {
+    // ALL-CAPS runs here are section headings ("CENTRO EMISOR"), not people.
+    if (seen.has(start) || isHeading(run) || (/\s/.test(run) && run === run.toUpperCase())) return;
+    seen.add(start);
+    out.push({ start, end: start + run.length, text: run, label, category: 'HIPAA', source: 'rule', confidence: 1 });
+  };
+
+  const lines: Array<{ start: number; text: string }> = [];
+  for (let i = 0; i <= text.length; ) {
+    const nl = text.indexOf('\n', i);
+    const end = nl < 0 ? text.length : nl;
+    lines.push({ start: i, text: text.slice(i, end).replace(/\r$/, '') });
+    if (nl < 0) break;
+    i = nl + 1;
+  }
+  const lineOf = (pos: number) => {
+    let lo = 0;
+    let hi = lines.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lines[mid].start <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  // Lines that open (start) or close (end) with an institution.
+  const opens = new Set<number>();
+  const closes = new Set<number>();
+  for (const sp of spans) {
+    if (sp.label !== 'INSTITUTION') continue;
+    const li = lineOf(sp.start);
+    if (!lines[li].text.slice(0, sp.start - lines[li].start).trim()) opens.add(li);
+    const le = lineOf(Math.max(sp.start, sp.end - 1));
+    if (!lines[le].text.slice(sp.end - lines[le].start).trim()) closes.add(le);
+  }
+  // Short heading lines that start or end with a hospital word, even when no
+  // institution rule matched ("Siloah St. Trudpert Klinikum").
+  lines.forEach((L, li) => {
+    const t = L.text.trim();
+    if (!t || /[.!?;]$/.test(t) || t.split(/\s+/).length > 8) return;
+    if (INSTITUTION_WORD_START.test(t)) opens.add(li);
+    if (INSTITUTION_WORD_END.test(t)) closes.add(li);
+  });
+  const neighbour = (li: number, dir: -1 | 1) => {
+    for (let k = li + dir, blanks = 0; k >= 0 && k < lines.length; k += dir) {
+      if (lines[k].text.trim()) return k;
+      if (++blanks > 2) return -1;
+    }
+    return -1;
+  };
+  for (const li of Array.from(opens)) {
+    const k = neighbour(li, -1);
+    if (k < 0 || opens.has(k) || closes.has(k)) continue;
+    const m = LINE_TAIL_RE.exec(lines[k].text);
+    if (m) push(lines[k].start + m.index + (m[0].length - m[0].trimStart().length), m[1], 'NAME');
+  }
+  for (const li of Array.from(closes)) {
+    const k = neighbour(li, 1);
+    if (k < 0 || opens.has(k) || closes.has(k)) continue;
+    const next = lines[k].text;
+    const m = LINE_HEAD_RE.exec(next);
+    if (!m) continue;
+    const lead = m[0].length - m[0].trimStart().length;
+    const words = m[1].split(/[ \t]+/).length;
+    const endsLine = !next.slice(lead + m[1].length).trim();
+    push(lines[k].start + lead, m[1], words >= 2 && endsLine ? 'NAME' : 'ADDRESS_LINE');
+  }
+  return out;
 }
 
 // Lowercase words that may legitimately lead into a capitalised name word
@@ -308,7 +524,13 @@ export function detect(text: string, nerSpans: Span[] = []): DetectionResult {
 
   const ruleSpans = runRules(text);
   const all = [...ruleSpans, ...confidentNer];
-  const merged = mergeSpans(all);
+  // Names found with confidence are hidden at every other mention too
+  // ("Patient: Anna Weber" … "Ref: Weber"), taken from the unmerged spans
+  // so a name keeps its own boundaries.
+  const confidentNames = all
+    .filter((s) => s.label === 'NAME' && (s.source === 'rule' || (s.confidence ?? 1) >= 0.9))
+    .map((s) => text.slice(s.captureStart ?? s.start, s.captureEnd ?? s.end));
+  const merged = mergeSpans([...all, ...nameMentions(text, confidentNames, all)]);
 
   const direct = merged.filter((s) => s.category !== 'QUASI');
   const quasi = merged.filter((s) => s.category === 'QUASI');

@@ -668,12 +668,28 @@ export async function finalise(): Promise<void> {
         )
       : [];
 
+    // 6. Other formats: whatever the user confirmed or marked is hidden at
+    //    every other mention too (a name on page 1 and again on page 3).
+    const { exactMentions } = await import('@/engine/detect');
+    const confirmedMentionSpans = tr
+      ? []
+      : exactMentions(
+          s.originalText,
+          [...confirmedUncertain, ...s.userAddedSpans].map((sp) => ({
+            text: s.originalText!.slice(sp.start, sp.end),
+            label: sp.label,
+            category: sp.category,
+          })),
+          [...activeSpans, ...activeQuasi, ...s.userAddedSpans, ...confirmedUncertain, ...passageSpans]
+        );
+
     const allSpans = [
       ...activeSpans,
       ...s.userAddedSpans,
       ...confirmedUncertain,
       ...passageSpans,
       ...confirmedNameSpans,
+      ...confirmedMentionSpans,
     ];
 
     // Realistic fakes: text formats only (photos and DICOM pixels are not text;

@@ -245,6 +245,11 @@ const POSTCODE4_TOWN_PATTERN =
 const US_CITY_PATTERN =
   /(?<![\p{L}])\p{Lu}[\p{L}.'\-]+(?:[ \t]\p{Lu}[\p{L}.'\-]+){0,2}(?=,[ \t]*(?:A[KLRZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])[ \t]+\d{5}(?:-\d{4})?\b)/gu;
 
+// A letter's place-and-date line: "Gießen, 15.07.2026", "Hamburg, den 2. Mai",
+// "Granada, 26-01-2026", "Namur, 21-10-2026". The town starts the line.
+const LETTER_PLACE_DATE_PATTERN =
+  /^[ \t]*(\p{Lu}[\p{L}'’\-]+(?:[ \t\-]\p{Lu}[\p{L}'’\-]+){0,2}),[ \t]*(?:(?:den|le|el|am|im)[ \t]+)?\d{1,2}(?:[./\-][ \t]*\d|\.[ \t]*\p{L}{3,})/gmu;
+
 // Month and year with no day: "Juni 2020", "octubre de 2016", "March 2019",
 // "03/2019". The month is a date element; only the year may stay.
 const MONTH_YEAR_PATTERN = new RegExp(
@@ -517,7 +522,8 @@ const EU_AGE_PATTERN = /(?<![\p{L}])(?:edad|alter|âge|età|leeftijd|idade)\s*[:
 
 // Institutions: "Hospital Universitario La Paz", "Klinikum Rechts der Isar",
 // "Centre hospitalier de …", "Ospedale San Raffaele", "Ziekenhuis Rijnstate".
-const EU_INSTITUTION_PATTERN = /(?:Hospital(?:\s+(?:Universitario|Universitari|General|Clínico|Clinico|Regional|de|del|da|do|dos|das))*|Klinikum|Krankenhaus|Universitätsklinikum|Klinik|Centre\s+hospitalier(?:\s+universitaire)?|CHU|CHR|Clinique|Hôpital|Ospedale|Policlinico|Azienda\s+Ospedaliera|Presidio\s+Ospedaliero|Ziekenhuis|Centro\s+(?:de\s+Salud|de\s+Saúde|Hospitalar)|Unidade\s+(?:Local\s+)?de\s+Saúde)(?:\s+(?:\p{Lu}[\p{L}'\-]+|de|del|der|di|da|do|la|le|y|e|und|et)){1,5}/gu;
+// [ \t] not \s: a line break ends the name ("…Hospital\nPatient: …" in PDFs).
+const EU_INSTITUTION_PATTERN = /(?:Hospital(?:[ \t]+(?:Universitario|Universitari|General|Clínico|Clinico|Regional|de|del|da|do|dos|das))*|Klinikum|Krankenhaus|Universitätsklinikum|Klinik|Centre\s+hospitalier(?:\s+universitaire)?|CHU|CHR|Clinique|Hôpital|Ospedale|Policlinico|Azienda\s+Ospedaliera|Presidio\s+Ospedaliero|Ziekenhuis|Centro\s+(?:de\s+Salud|de\s+Saúde|Hospitalar)|Unidade\s+(?:Local\s+)?de\s+Saúde)(?:[ \t]+(?:\p{Lu}[\p{L}'\-]+|de|del|der|di|da|do|la|le|y|e|und|et)){1,5}/gu;
 
 /* ----------------------------------------------------------------------------
  * Rules
@@ -555,6 +561,7 @@ export const EU_RULES: IdentifierRule[] = [
   { label: 'POSTCODE_EU', category: 'EU', description: '4-digit postcode followed by a town (BE/AT/CH/DK/LU)', pattern: POSTCODE4_TOWN_PATTERN, priority: 82 },
   { label: 'ADDRESS_LINE', category: 'EU', description: 'Spanish street with number and floor', pattern: ES_STREET_PATTERN, priority: 80 },
   { label: 'ADDRESS_LINE', category: 'HIPAA', description: 'US city before state and ZIP', pattern: US_CITY_PATTERN, priority: 77 },
+  { label: 'ADDRESS_LINE', category: 'HIPAA', description: "Town on a letter's place-and-date line", pattern: LETTER_PLACE_DATE_PATTERN, priority: 76 },
   { label: 'ADDRESS_LINE', category: 'HIPAA', description: 'GPS coordinates', pattern: GPS_PATTERN, priority: 88 },
   { label: 'REFERENCE_ID', category: 'EU', description: 'Ward, room or bed code', pattern: WARD_ROOM_PATTERN, priority: 60 },
   { label: 'NAME', category: 'EU', description: 'Dictation initials (ek/pf)', pattern: DICTATION_INITIALS_PATTERN, priority: 84 },

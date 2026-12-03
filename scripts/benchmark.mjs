@@ -197,6 +197,18 @@ for (const [name, load] of Object.entries(DATASETS)) {
       if (g.cls !== 'clinical' && allowedByPolicy(g.label, d.text.slice(g.start, g.end))) g.cls = 'ignore';
     }
     const r = scoreDoc(d.text, d.gold);
+    // BENCH_DUMP=<file>: one line per identifier, to diff two rule versions.
+    if (process.env.BENCH_DUMP) {
+      const lines = r.gold
+        .filter((g) => g.cls === 'direct' || g.cls === 'quasi')
+        .map((g) => {
+          const ctx = d.text.slice(Math.max(0, g.start - 40), Math.min(d.text.length, g.end + 40)).replace(/\s/g, ' ');
+          return [name, d.id ?? '', g.start, g.label, g.status, JSON.stringify(g.text), JSON.stringify(ctx)].join('\t');
+        });
+      for (const x of r.extra) lines.push([name, d.id ?? '', 'x', 'EXTRA:' + x.label, 'extra', JSON.stringify(x.text), ''].join('\t'));
+      for (const x of r.clinicalHit) lines.push([name, d.id ?? '', 'c', 'CLIN:' + x.label, 'clinical', JSON.stringify(x.text), ''].join('\t'));
+      fs.appendFileSync(process.env.BENCH_DUMP, lines.join('\n') + '\n');
+    }
     ms += r.ms;
     offered += r.offered;
     for (const g of r.gold) {
