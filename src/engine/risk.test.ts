@@ -64,3 +64,16 @@ describe('reviewer sign-off and the release gate', () => {
     expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE' })).toBeNull();
   });
 });
+
+describe('DICOM pixel gate', () => {
+  it('blocks a DICOM whose likely burned-in text could not be read, in both modes, whatever was acknowledged', async () => {
+    const { releaseBlockReason } = await import('@/hooks/useDeidentification');
+    const { getSession } = await import('@/state/session');
+    const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
+    const base = { ...getSession(), format: 'DICOM' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null };
+    for (const mode of ['PSEUDONYMISE', 'ANONYMISE'] as const) {
+      expect(releaseBlockReason({ ...base, mode, parsedOriginal: { pixelCheck: 'unreadable' } as never })).toMatch(/burned into the picture/);
+    }
+    expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE', parsedOriginal: { pixelCheck: 'checked' } as never })).toBeNull();
+  });
+});

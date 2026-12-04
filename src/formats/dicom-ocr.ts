@@ -182,9 +182,9 @@ export async function decodeJpegFrames(frames: Uint8Array[], samples: 1 | 3): Pr
  * thresholded, which is what Tesseract reads best. Boxes come back in the
  * image's own pixel coordinates.
  */
-export async function readBurnedInText(info: PixelInfo): Promise<OcrLine[]> {
+export async function readBurnedInText(info: PixelInfo, frame = 0): Promise<OcrLine[]> {
   const SCALE = 2;
-  const grey = frameToGrey(info, 0);
+  const grey = frameToGrey(info, frame);
   let sum = 0;
   for (const g of grey) sum += g;
   const darkBackground = sum / grey.length < 128;
@@ -218,4 +218,24 @@ export async function readBurnedInText(info: PixelInfo): Promise<OcrLine[]> {
       bbox: { x0: w.bbox.x0 / SCALE, y0: w.bbox.y0 / SCALE, x1: w.bbox.x1 / SCALE, y1: w.bbox.y1 / SCALE },
     }))
   );
+}
+
+/**
+ * Burned-in text from a multi-frame image: the first, middle and last frames
+ * are read and their lines combined (overlays usually sit in the same place
+ * on every frame; reading every frame of a long cine loop would be too slow).
+ */
+export async function readBurnedInTextFrames(info: PixelInfo): Promise<OcrLine[]> {
+  const picks = Array.from(new Set([0, Math.floor((info.frames - 1) / 2), info.frames - 1])).filter((f) => f >= 0);
+  const out: OcrLine[] = [];
+  const seen = new Set<string>();
+  for (const f of picks) {
+    for (const line of await readBurnedInText(info, f)) {
+      const key = line.text.trim().toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(line);
+    }
+  }
+  return out;
 }

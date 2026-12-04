@@ -280,6 +280,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
         // review as every other field. Uncompressed images are read directly;
         // baseline JPEG is decoded by the browser itself (first frame only).
         const burned = dicom.burnedIn === 'YES' || dicom.burnedIn === 'LIKELY';
+        dicom.pixelCheck = burned ? 'unreadable' : 'not-needed';
         if (burned && typeof document !== 'undefined') {
           try {
             const ocr = await import('@/formats/dicom-ocr');
@@ -289,13 +290,17 @@ export async function ingestAndDetect(file: File): Promise<void> {
               const samplesEl = dicom.file.dataset.find((e) => e.tag === 0x00280002)?.value;
               const samples: 1 | 3 = samplesEl?.[0] === 3 ? 3 : 1;
               if (frames?.length) {
-                pixels = await ocr.decodeJpegFrames([frames[0]], samples);
+                pixels = await ocr.decodeJpegFrames(frames, samples);
                 dicom.jpegSamples = samples;
               }
             }
-            if (pixels) dicom.ocrLines = await ocr.readBurnedInText(pixels);
+            if (pixels) {
+              dicom.ocrLines = await ocr.readBurnedInTextFrames(pixels);
+              dicom.pixelCheck = 'checked';
+            }
           } catch {
-            dicom.ocrLines = []; // OCR unavailable: the warning still asks for a manual check
+            dicom.ocrLines = []; // OCR failed: the pixels stay unverified (export blocked)
+            dicom.pixelCheck = 'unreadable';
           }
         }
         parsedOriginal = dicom;
@@ -1053,6 +1058,13 @@ type DicomWithOcr = DicomIngest & {
   ocrLines: OcrLine[];
   /** Set when the image is baseline JPEG that the browser decoded for OCR. */
   jpegSamples?: 1 | 3;
+  /**
+   * Burned-in text check of the pixels: 'checked' (read with OCR, words
+   * blacked out), 'unreadable' (likely burned-in text but the pixels could
+   * not be decoded or read: export is blocked), 'not-needed' (the file and
+   * modality give no sign of burned-in text).
+   */
+  pixelCheck?: 'checked' | 'unreadable' | 'not-needed';
 };
 
 /**
@@ -1432,6 +1444,9 @@ export function releaseBlockReason(s = getSession()): string | null {
   if (s.scriptWarning?.severity === 'UNREADABLE') return 'Most of this file is in a script PrivacyScript cannot read, so it could not be checked.';
   if (s.scriptWarning?.severity === 'PARTIAL' && !s.scriptAcknowledged) return 'Parts of this file could not be checked and have not been reviewed.';
   if (!s.validation.passed) return 'An original identifier was found in the cleaned file.';
+  if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
+    return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';
+  }
   if (s.mode === 'ANONYMISE') {
     const threshold = COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_ANON']?.kThreshold ?? K_ANONYMITY_THRESHOLD;
     if (s.risk.kAnonymity !== null) {
