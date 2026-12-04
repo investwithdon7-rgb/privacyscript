@@ -131,3 +131,15 @@ function buildMessage(severity: ScriptSeverity, scripts: string[]): string {
     `those passages manually before sharing.`
   );
 }
+
+/**
+ * Passages in scripts the engine cannot read: runs of non-Latin letters,
+ * joined across the spaces and punctuation between them. Used to remove
+ * them when a mostly-Latin document has some (they cannot be checked).
+ */
+export function unreadableRuns(text: string): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [];
+  const re = /(?:(?![\p{Script=Latin}])\p{L}[\p{M}]*)+(?:[\s\p{P}\p{N}]+(?:(?![\p{Script=Latin}])\p{L}[\p{M}]*)+)*/gu;
+  for (const m of text.matchAll(re)) out.push({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length });
+  return out;
+}

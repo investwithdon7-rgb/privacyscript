@@ -678,6 +678,12 @@ export async function finalise(): Promise<void> {
     const tr = s.transcript;
     const removedFlags = tr ? tr.flags.filter((f) => tr.flagDecisions[f.id] === 'remove') : [];
     const passageSpans = removedFlags.map((f) => passageSpan(s.originalText!, f));
+    // Passages in a script PrivacyScript cannot read: removed whole (the user
+    // chose this; ticking a box alone no longer releases unchecked text).
+    if (s.scriptWarning?.severity === 'PARTIAL' && s.scriptAcknowledged) {
+      const { unreadableRuns } = await import('@/engine/script-coverage');
+      for (const r of unreadableRuns(s.originalText!)) passageSpans.push(passageSpan(s.originalText!, { ...r, id: -1 } as never));
+    }
 
     // 5. Transcripts: a name the user confirmed (from the uncertain list or by
     //    marking it) is replaced at every mention, not just the one reviewed.
@@ -917,7 +923,13 @@ export async function finalise(): Promise<void> {
       validation.passed = left.length === 0;
     }
     validation.nerLeaks = keptPossibleNames(s, validationText);
-    updateSession({ validation, stageIndex: 5 });
+    // Verify the removal of unreadable-script passages on the cleaned text.
+    let scriptRemovalVerified = false;
+    if (s.scriptWarning?.severity === 'PARTIAL' && s.scriptAcknowledged) {
+      const { unreadableRuns } = await import('@/engine/script-coverage');
+      scriptRemovalVerified = unreadableRuns(replacement.text).length === 0;
+    }
+    updateSession({ validation, scriptRemovalVerified, stageIndex: 5 });
 
     // Stage 6: OUTPUT
     const { textOutput, bytesOutput, notes: outputNotes }: ReconstructOutput = dicomOut
@@ -977,7 +989,7 @@ export async function finalise(): Promise<void> {
     );
     if (s.scriptWarning) {
       tabularNotes.push(
-        `Unreadable script (${s.scriptWarning.scripts.join(', ') || 'non-Latin'}): ${Math.round(s.scriptWarning.unreadableRatio * 100)}% of letters could not be checked automatically. The user confirmed they reviewed those passages manually.`
+        `Unreadable script (${s.scriptWarning.scripts.join(', ') || 'non-Latin'}): ${Math.round(s.scriptWarning.unreadableRatio * 100)}% of letters could not be checked automatically, so those passages were removed whole (removal verified on the cleaned text: ${getSession().scriptRemovalVerified ? "yes" : "no"})`
       );
     }
     const outputSize = bytesOutput?.byteLength ?? textOutput?.length ?? 0;
@@ -1442,7 +1454,9 @@ export function releaseBlockReason(s = getSession()): string | null {
   if (s.error) return s.error;
   if (!s.risk || !s.validation) return 'The checks have not finished.';
   if (s.scriptWarning?.severity === 'UNREADABLE') return 'Most of this file is in a script PrivacyScript cannot read, so it could not be checked.';
-  if (s.scriptWarning?.severity === 'PARTIAL' && !s.scriptAcknowledged) return 'Parts of this file could not be checked and have not been reviewed.';
+  if (s.scriptWarning?.severity === 'PARTIAL' && (!s.scriptAcknowledged || !s.scriptRemovalVerified)) {
+    return 'Parts of this file are in a script PrivacyScript cannot check, and they were not all removed.';
+  }
   if (!s.validation.passed) return 'An original identifier was found in the cleaned file.';
   if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
     return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';

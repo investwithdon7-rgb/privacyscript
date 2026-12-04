@@ -88,7 +88,10 @@ export interface SessionState {
   /** Detected language and likely country (a suggestion the user confirms). */
   origin: import('@/engine/jurisdiction').OriginSuggestion | null;
   /** User confirmed they will review the unreadable passages themselves (PARTIAL only). */
+  /** PARTIAL script: the user chose to remove the unreadable passages. */
   scriptAcknowledged: boolean;
+  /** …and the cleaned text was checked to contain none of them. */
+  scriptRemovalVerified: boolean;
   /** Progress within the 6 pipeline stages, 0–6. */
   stageIndex: number;
   /** True once user has confirmed quasi-identifier handling on screen 2. */
@@ -127,6 +130,7 @@ const INITIAL: SessionState = {
   transcript: null,
   scriptWarning: null,
   scriptAcknowledged: false,
+  scriptRemovalVerified: false,
   nerProgress: null,
   nerModels: [],
   replacementStyle: 'codes',

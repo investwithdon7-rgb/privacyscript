@@ -203,9 +203,9 @@ export default function ProcessPage() {
                 onChange={(e) => updateSession({ scriptAcknowledged: e.target.checked })}
               />
               <span>
-                I understand the {scriptWarning.scripts.join(', ') || 'non-Latin'} passages are not checked
-                automatically. I will mark any names or other identifiers in them myself in the
-                next steps, or confirm they contain none. This is recorded in the audit log.
+                Remove the {scriptWarning.scripts.join(', ') || 'non-Latin'} passages. PrivacyScript cannot
+                check them for names or numbers, so they are replaced whole, and the cleaned file is
+                checked to make sure none are left. This is recorded in the audit log.
               </span>
             </label>
           )}

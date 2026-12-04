@@ -113,3 +113,14 @@ describe('compliance verdict under unreadable script', () => {
     expect(r.scriptWarning).not.toBeNull();
   });
 });
+
+describe('unreadable passages', () => {
+  it('finds whole runs of non-Latin text, joined across spaces and punctuation', async () => {
+    const { unreadableRuns } = await import('@/engine/script-coverage');
+    const text = 'Patient seen today. Τηλέφωνο: Γιώργος Παπαδόπουλος, 2101234567. Plan: review.';
+    const runs = unreadableRuns(text);
+    expect(runs).toHaveLength(1);
+    expect(text.slice(runs[0].start, runs[0].end)).toBe('Τηλέφωνο: Γιώργος Παπαδόπουλος');
+    expect(unreadableRuns('Only Latin, with accents: Müller, Peña, Ørsted.')).toEqual([]);
+  });
+});
