@@ -224,7 +224,7 @@ const ICD10_PATTERN = /\b[A-TV-Z][0-9][A-Z0-9](?:\.[A-Z0-9]{1,4})?\b/g;
 // "General" requires "Hospital" to follow; standalone "General" is too broad
 // and false-positives on "General Medicine / Cardiology" specialty strings.
 const INSTITUTION_PATTERN =
-  /\b(?:[A-Z][a-z]+\s+){0,4}(?:Hospitals?|Clinic|Medical\s+Centers?|Medical\s+Centres?|Infirmary|NHS\s+(?:Trust|Greater\s+\w+(?:\s+and\s+\w+)?|Lothian|Borders)|Health(?:\s+(?:System|Network|Trust))?|Healthcare|Memorial|UMC|University\s+Medical\s+Center|Universit(?:ätsmedizin|y\s+Hospitals?)|Charit[éeè]|General\s+Hospital)\b/g;
+  /\b(?:[A-Z][a-z]+[ \t]+){0,4}(?:Hospitals?|Clinic|Medical\s+Centers?|Medical\s+Centres?|Infirmary|NHS\s+(?:Trust|Greater\s+\w+(?:\s+and\s+\w+)?|Lothian|Borders)|Health(?:\s+(?:System|Network|Trust))?|Healthcare|Memorial|UMC|University\s+Medical\s+Center|Universit(?:ätsmedizin|y\s+Hospitals?)|Charit[éeè]|General\s+Hospital)\b/g;
 
 const ETHNICITY_PATTERN =
   /\b(?:White|Black|Asian|Hispanic|Latino|Latina|Latinx|Caucasian|African[\s\-]?American|Native[\s\-]?American|Pacific[\s\-]?Islander|Mixed[\s\-]?race|Arab|Indigenous)\b/gi;

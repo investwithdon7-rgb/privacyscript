@@ -33,7 +33,6 @@
  */
 
 import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
-import type { RedactionStyle } from '@/formats/pdf-typed';
 import { asset } from '@/lib/assets';
 
 export interface ScannedPdfWord {
@@ -160,8 +159,17 @@ export async function recogniseCanvas(
   canvas: HTMLCanvasElement
 ): Promise<Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>> {
   const abs = (p: string) => new URL(asset(p), window.location.origin).href;
-  const pool = await acquirePool('eng', 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
-  const ocr = await pool.workers[0].recognize(canvas);
+  const get = () => acquirePool('eng', 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
+  let pool = await get();
+  let ocr;
+  try {
+    ocr = await pool.workers[0].recognize(canvas);
+  } catch {
+    // A crashed or stuck worker: start a fresh one and try once more.
+    await destroyPool(pool);
+    pool = await get();
+    ocr = await pool.workers[0].recognize(canvas);
+  }
   return (ocr.data.words ?? []).map((w) => ({ text: w.text, bbox: w.bbox, confidence: w.confidence }));
 }
 
@@ -389,147 +397,4 @@ async function renderAndRecognise(
   };
 }
 
-/* ----------------------------------------------------------------------------
- * Reconstruction: redact + overlay
- * --------------------------------------------------------------------------*/
-
-export interface ScannedRedaction {
-  pageIndex: number;
-  start: number;
-  end: number;
-  replacement: string;
-}
-
-export async function reconstructScannedPdf(
-  ingest: ScannedPdfIngest,
-  redactions: ScannedRedaction[],
-  style: RedactionStyle = 'invisible'
-): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.load(ingest.originalBytes);
-  // Scanned source has no usable font information (it's an image), so we use
-  // Helvetica as the universal pdf-lib StandardFont. Black text on a white
-  // fill (the 'invisible' default) reads cleanly against any scan.
-  const helv = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const pages = pdfDoc.getPages();
-
-  const visual = visualForStyle(style);
-
-  const byPage = new Map<number, ScannedRedaction[]>();
-  for (const r of redactions) {
-    if (!byPage.has(r.pageIndex)) byPage.set(r.pageIndex, []);
-    byPage.get(r.pageIndex)!.push(r);
-  }
-
-  for (const [pageIdx, reds] of byPage) {
-    const ingestPage = ingest.pages[pageIdx];
-    const pdfPage = pages[pageIdx];
-    if (!ingestPage || !pdfPage) continue;
-
-    for (const r of reds) {
-      const bbox = findBBoxForRange(ingestPage, r);
-      if (!bbox) continue;
-
-      if (/[^\x00-\xFF]/.test(r.replacement)) {
-        console.warn(
-          `[PrivacyScript] Replacement token "${r.replacement}" contains characters outside ` +
-            'Helvetica WinAnsi range and may not render in the output PDF.'
-        );
-      }
-
-      // Convert Tesseract pixel coords (top-left origin) to PDF coords
-      // (bottom-left origin) using the OCR DPI scale.
-      const scale = 72 / ingestPage.ocrDpi;
-      const x = bbox.x0 * scale;
-      const yTop = bbox.y0 * scale;
-      const width = (bbox.x1 - bbox.x0) * scale;
-      const height = (bbox.y1 - bbox.y0) * scale;
-      const y = pdfPage.getHeight() - yTop - height;
-
-      const rect: Parameters<typeof pdfPage.drawRectangle>[0] = {
-        x: x - 1,
-        y: y - 1,
-        width: width + 2,
-        height: height + 2,
-        color: visual.fill,
-      };
-      if (visual.borderWidth > 0) {
-        rect.borderColor = visual.border;
-        rect.borderWidth = visual.borderWidth;
-      }
-      pdfPage.drawRectangle(rect);
-
-      const fontSize = Math.min(height * 0.8, 9);
-      pdfPage.drawText(r.replacement, {
-        x: x + 2,
-        y: y + (height - fontSize) / 2,
-        size: fontSize,
-        font: helv,
-        color: visual.text,
-        maxWidth: Math.max(width - 4, 20),
-      });
-    }
-  }
-
-  return await pdfDoc.save();
-}
-
-interface VisualSpec {
-  fill: ReturnType<typeof rgb>;
-  border: ReturnType<typeof rgb>;
-  borderWidth: number;
-  text: ReturnType<typeof rgb>;
-}
-
-function visualForStyle(style: RedactionStyle): VisualSpec {
-  switch (style) {
-    case 'blackbar':
-      return {
-        fill: rgb(0, 0, 0),
-        border: rgb(0, 0, 0),
-        borderWidth: 0,
-        text: rgb(1, 1, 1),
-      };
-    case 'highlight':
-      return {
-        fill: rgb(0.93, 0.92, 0.99),
-        border: rgb(0.31, 0.27, 0.9),
-        borderWidth: 0.5,
-        text: rgb(0.05, 0.05, 0.1),
-      };
-    case 'invisible':
-    default:
-      return {
-        // White matches a typical scanned-paper background. The replacement
-        // text reads as dark printing on the page rather than a redaction.
-        fill: rgb(1, 1, 1),
-        border: rgb(1, 1, 1),
-        borderWidth: 0,
-        text: rgb(0.05, 0.05, 0.1),
-      };
-  }
-}
-
-function findBBoxForRange(page: ScannedPdfPage, r: ScannedRedaction) {
-  const pageText = page.text;
-  let cursor = 0;
-  let union: { x0: number; y0: number; x1: number; y1: number } | null = null;
-  for (const word of page.words) {
-    const token = word.text.trim();
-    if (!token) continue;
-    const wordStart = pageText.indexOf(token, cursor);
-    if (wordStart < 0) continue;
-    const wordEnd = wordStart + token.length;
-    cursor = wordEnd;
-
-    if (wordEnd <= r.start || wordStart >= r.end) continue;
-    union = union
-      ? {
-          x0: Math.min(union.x0, word.bbox.x0),
-          y0: Math.min(union.y0, word.bbox.y0),
-          x1: Math.max(union.x1, word.bbox.x1),
-          y1: Math.max(union.y1, word.bbox.y1),
-        }
-      : { ...word.bbox };
-  }
-  return union;
-}
+// Output: see pdf-safe.ts (a new PDF from painted page pictures).

@@ -14,6 +14,7 @@ import { ScanStages } from '@/components/ScanStages';
 import { OriginBanner } from '@/components/OriginBanner';
 import { ReplacementStyleChoice } from '@/components/ReplacementStyleChoice';
 import { cancelNer } from '@/engine/ner';
+import { cancelPdfWork } from '@/hooks/useDeidentification';
 import type { TranscriptState } from '@/engine/transcript';
 import { useSession } from '@/hooks/useSession';
 import { getSession, resetSession, updateSession } from '@/state/session';
@@ -422,6 +423,23 @@ export default function ProcessPage() {
                 <p className="text-sm text-[color:var(--color-muted)] mt-2">
                   Replacing what you chose, then checking the result for anything that slipped through.
                 </p>
+                {s.scanProgress ? (
+                  <p className="text-sm mt-2" aria-live="polite">
+                    {s.scanProgress.message}
+                  </p>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn-secondary mt-4"
+                  onClick={() => {
+                    cancelPdfWork();
+                    cancelNer();
+                    resetSession();
+                    router.push('/');
+                  }}
+                >
+                  Cancel
+                </button>
               </div>
             ) : (
               steps.map((st, i) => (
@@ -446,6 +464,7 @@ export default function ProcessPage() {
             variant="deidentify"
             onCancel={() => {
               cancelNer();
+              cancelPdfWork();
               resetSession();
               router.push('/');
             }}

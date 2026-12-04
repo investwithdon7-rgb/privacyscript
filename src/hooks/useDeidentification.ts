@@ -13,13 +13,13 @@ import { detectFormat, IMAGE_EXTENSIONS, readFileAsText, type RecordFormat } fro
 import { parseFhir, reconstructFhir, forcedLabelForFhirPath } from '@/formats/fhir';
 import { parseHL7, reconstructHL7, forcedLabelForHl7Leaf, type HL7Leaf } from '@/formats/hl7';
 import type { DocxIngestResult } from '@/formats/docx';
-import type { PdfIngest, PdfRedaction } from '@/formats/pdf-typed';
+import type { PdfIngest } from '@/formats/pdf-typed';
 import type { CsvIngest, CsvLeaf } from '@/formats/csv';
 import type { DicomIngest, DicomRebuildResult, PixelBox } from '@/formats/dicom';
 import type { OcrLine } from '@/formats/dicom-ocr';
 import type { ImageFinding, ImageIngest } from '@/formats/image';
 import type { IdentifierLabel } from '@/lib/identifiers';
-import type { ScannedPdfIngest, ScannedRedaction, ScanProgress } from '@/formats/pdf-scanned';
+import type { ScannedPdfIngest, ScanProgress } from '@/formats/pdf-scanned';
 import { generateSessionSecret } from '@/engine/crypto';
 import {
   COMPLIANCE_PROFILES,
@@ -206,8 +206,27 @@ export async function ingestAndDetect(file: File): Promise<void> {
           text = scanned.fullText;
           effectiveFormat = 'PDF_SCANNED';
         } else {
-          parsedOriginal = typedResult;
-          text = typedResult.fullText;
+          // Pictures, stamps and shapes on typed pages: read them with OCR so
+          // their words go through detection and review like the text layer.
+          const { readPdfPictures } = await import('@/formats/pdf-pictures');
+          const { recogniseCanvas } = await import('@/formats/pdf-scanned');
+          const { withPictureText } = await import('@/formats/pdf-typed');
+          const { read } = await readPdfPictures(typedResult, recogniseCanvas, {
+            signal: newPdfSignal(),
+            onProgress: (p) =>
+              updateSession({
+                scanProgress: {
+                  pagesDone: p.page - 1,
+                  pagesTotal: p.pages,
+                  currentPage: p.page,
+                  message: `Looking for text in pictures, page ${p.page} of ${p.pages}`,
+                },
+              }),
+          });
+          updateSession({ scanProgress: null });
+          const withPictures = withPictureText(typedResult, read);
+          parsedOriginal = withPictures;
+          text = withPictures.fullText;
         }
         break;
       }
@@ -403,7 +422,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
   } catch (err) {
     // A cancelled run is not an error; the page that cancelled resets itself.
     if (err instanceof NerCancelledError) return;
-    updateSession({ error: (err as Error).message, nerProgress: null });
+    updateSession({ error: friendlyReadError(err as Error), nerProgress: null, scanProgress: null });
   }
 }
 
@@ -668,12 +687,28 @@ export async function finalise(): Promise<void> {
         )
       : [];
 
+    // 6. Other formats: whatever the user confirmed or marked is hidden at
+    //    every other mention too (a name on page 1 and again on page 3).
+    const { exactMentions } = await import('@/engine/detect');
+    const confirmedMentionSpans = tr
+      ? []
+      : exactMentions(
+          s.originalText,
+          [...confirmedUncertain, ...s.userAddedSpans].map((sp) => ({
+            text: s.originalText!.slice(sp.start, sp.end),
+            label: sp.label,
+            category: sp.category,
+          })),
+          [...activeSpans, ...activeQuasi, ...s.userAddedSpans, ...confirmedUncertain, ...passageSpans]
+        );
+
     const allSpans = [
       ...activeSpans,
       ...s.userAddedSpans,
       ...confirmedUncertain,
       ...passageSpans,
       ...confirmedNameSpans,
+      ...confirmedMentionSpans,
     ];
 
     // Realistic fakes: text formats only (photos and DICOM pixels are not text;
@@ -880,7 +915,7 @@ export async function finalise(): Promise<void> {
     updateSession({ validation, stageIndex: 5 });
 
     // Stage 6: OUTPUT
-    const { textOutput, bytesOutput } = dicomOut
+    const { textOutput, bytesOutput, notes: outputNotes }: ReconstructOutput = dicomOut
       ? { textOutput: undefined, bytesOutput: dicomOut.bytes }
       : imageOut
       ? { textOutput: undefined, bytesOutput: imageOut }
@@ -900,6 +935,7 @@ export async function finalise(): Promise<void> {
       );
     }
     if (dicomOut) tabularNotes.push(...dicomOut.notes);
+    if (outputNotes) tabularNotes.push(...outputNotes);
     if (s.origin?.languageName) {
       tabularNotes.push(
         `Language detected: ${s.origin.languageName}.${s.origin.confident ? ` Likely origin: ${s.origin.countryName} (${s.origin.reasons.join(', ')}).` : ''} Rules applied: ${COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_PSEUDO'].label}.`
@@ -966,7 +1002,7 @@ export async function finalise(): Promise<void> {
       stageIndex: 6,
     });
   } catch (err) {
-    updateSession({ error: (err as Error).message });
+    updateSession({ error: friendlyReadError(err as Error) });
   }
 }
 
@@ -1147,6 +1183,124 @@ function tabularAuditNotes(tab: TabularState, out: ApplyResult): string[] {
 interface ReconstructOutput {
   textOutput?: string;
   bytesOutput?: Uint8Array;
+  /** Plain-language notes for the audit log (counts only, no identifiers). */
+  notes?: string[];
+}
+
+/**
+ * What to cover on a PDF page: the identifier value itself (a capture group
+ * when the rule matched a label such as "MRN:"), with the replacement text
+ * written once. Overlapping detections still get a box, without text.
+ */
+function pdfTargets(replacement: ReplacementResult) {
+  const sorted = [...replacement.replacements].sort(
+    (a, b) => (a.span.captureStart ?? a.span.start) - (b.span.captureStart ?? b.span.start)
+  );
+  let cursor = 0;
+  return sorted.map((r) => {
+    const start = r.span.captureStart ?? r.span.start;
+    const end = r.span.captureEnd ?? r.span.end;
+    const overlaps = start < cursor;
+    cursor = Math.max(cursor, end);
+    return { start, end, replacement: overlaps ? '' : r.replacement, original: r.original };
+  });
+}
+
+/**
+ * Draw the safe PDF, then check the finished file twice before it can be
+ * downloaded: its structure and text (nothing carried over, no original
+ * words), and an OCR read of every box region. Any problem throws, so no
+ * bytes reach the session and the output screen shows the reason.
+ */
+async function safePdfOutput(
+  originalBytes: ArrayBuffer,
+  masks: Array<import('@/formats/pdf-safe').PdfMask | import('@/formats/pdf-safe').ScannedPixelMask>,
+  opts: { scale: number; kind: 'png' | 'jpg' },
+  /** Values the user marked as not identifying: never re-boxed by the check. */
+  allowed: string[] = [],
+  /** Cleaned text for the invisible, selectable text layer. */
+  textRuns: import('@/formats/pdf-safe').TextRun[] = [],
+  /** The cleaned document text (what the PDF should say). */
+  cleanedText = ''
+): Promise<{ bytes: Uint8Array; notes: string[] }> {
+  const { renderSafePdf, verifyFinalPdf, readBackFinalPdf, scrubRuns, normaliseForMatch } = await import('@/formats/pdf-safe');
+  const { recogniseCanvas } = await import('@/formats/pdf-scanned');
+  const progress = (p: { stage: 'drawing' | 'checking'; page: number; pages: number }) =>
+    updateSession({
+      scanProgress: {
+        pagesDone: p.page - 1,
+        pagesTotal: p.pages,
+        currentPage: p.page,
+        message: p.stage === 'drawing' ? `Drawing cleaned page ${p.page} of ${p.pages}` : `Checking cleaned page ${p.page}`,
+      },
+    });
+  const signal = newPdfSignal();
+  const { runRules } = await import('@/engine/detect');
+  const findIdentifiers = (text: string) => runRules(text).filter((sp) => sp.category !== 'QUASI');
+  try {
+    let all = masks;
+    let runs = textRuns;
+    let made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+    const replacements = [...new Set(masks.map((m) => m.replacement).filter(Boolean)), '[REMOVED]'];
+    let autoBoxed = 0;
+    // Read every finished page back. Anything found outside the boxes is
+    // boxed and the file rebuilt once; a second finding blocks the file.
+    for (let attempt = 0; ; attempt++) {
+      // Removed details that occur nowhere in the cleaned text: none may be in
+      // the PDF's text. (A word removed in one place and deliberately kept in
+      // another is the detection's decision, not a leak of the PDF.)
+      const cleanNorm = normaliseForMatch(cleanedText);
+      const originals = [...new Set(masks.map((m) => m.original))].filter((o) => !cleanNorm.includes(normaliseForMatch(o)));
+      const structure = await verifyFinalPdf(made.bytes, {
+        pageCount: made.pageCount,
+        originals,
+        textLayer: runs.length > 0,
+        replacements,
+        findIdentifiers,
+      });
+      if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
+      const read = await readBackFinalPdf(made.bytes, all, made.viewports, recogniseCanvas, {
+        allowed,
+        keptText: cleanedText,
+        findIdentifiers,
+        onProgress: progress,
+        signal,
+      });
+      if (read.boxLeaks > 0) {
+        throw new Error(
+          `${read.boxLeaks} removed detail${read.boxLeaks === 1 ? ' can' : 's can'} still be read on the cleaned page. No PDF was made.`
+        );
+      }
+      if (read.residual.length === 0) break;
+      if (attempt >= 1) {
+        throw new Error(
+          `After a second pass, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages. No PDF was made. Mark them on the review screen and try again.`
+        );
+      }
+      autoBoxed += read.residual.length;
+      all = [...all, ...read.residual];
+      runs = scrubRuns(runs, read.residual, made.viewports);
+      made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+    }
+    const notes = [
+      'PDF rebuilt from page pictures: nothing was copied from the original file. Its selectable text layer was written only from the cleaned text (characters the standard PDF font cannot show become "?").',
+      'Final file checked: no original text, document details, attachments or form fields inside; every page was read back with OCR: no removed detail was readable in or outside its box, and the detection rules found nothing new. Words the rules and the name model cannot recognise are not covered by this check.',
+    ];
+    if (autoBoxed > 0) {
+      notes.push(
+        `${autoBoxed} more word${autoBoxed === 1 ? ' was' : 's were'} found when the finished pages were read back (a repeat of a removed detail, or a number, date or contact detail the first scan missed) and covered as [REMOVED]. They are not in the key file.`
+      );
+    }
+    const n = made.leftOut;
+    if (n > 0) {
+      notes.push(
+        `${n} form field${n === 1 ? '' : 's'} or comment${n === 1 ? ' was' : 's were'} left out of the cleaned PDF, because ${n === 1 ? 'its' : 'their'} words were not checked.`
+      );
+    }
+    return { bytes: made.bytes, notes };
+  } finally {
+    updateSession({ scanProgress: null });
+  }
 }
 
 async function reconstructOutput(
@@ -1216,37 +1370,34 @@ async function reconstructOutput(
       return { textOutput: reconstructCsv(parsed, replaced) };
     }
     case 'PDF_TYPED': {
+      // A new PDF made only of page pictures with the boxes painted into the
+      // pixels; nothing is copied from the original file (see pdf-safe.ts).
       const parsed = s.parsedOriginal as PdfIngest;
-      const redactions: PdfRedaction[] = replacement.replacements
-        .map((r) => ({
-          pageIndex: parsed.globalMap[r.span.start]?.pageIndex ?? 0,
-          start: r.span.start,
-          end: r.span.end,
-          replacement: r.replacement,
-        }))
-        .filter((r) => parsed.globalMap[r.start]);
-      const { reconstructPdf } = await import('@/formats/pdf-typed');
-      const bytes = await reconstructPdf(parsed, redactions);
-      return { bytesOutput: bytes };
+      const { typedMasks, canvasMeasurer, typedTextRuns } = await import('@/formats/pdf-safe');
+      const targets = pdfTargets(replacement);
+      const masks = typedMasks(parsed, targets, canvasMeasurer());
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 2, kind: 'png' }, userKeptTexts(), typedTextRuns(parsed, targets), replacement.text);
+      return { bytesOutput: out.bytes, notes: out.notes };
     }
     case 'PDF_SCANNED': {
       const parsed = s.parsedOriginal as ScannedPdfIngest;
-      const redactions: ScannedRedaction[] = replacement.replacements
-        .map((r) => {
-          const gm = parsed.globalMap[r.span.start];
-          if (!gm) return null;
-          const pageEnd = parsed.globalMap[r.span.end - 1];
-          return {
-            pageIndex: gm.pageIndex,
-            start: gm.offsetInPage,
-            end: pageEnd ? pageEnd.offsetInPage + 1 : gm.offsetInPage + (r.span.end - r.span.start),
-            replacement: r.replacement,
-          };
-        })
-        .filter((r): r is ScannedRedaction => r !== null);
-      const { reconstructScannedPdf } = await import('@/formats/pdf-scanned');
-      const bytes = await reconstructScannedPdf(parsed, redactions);
-      return { bytesOutput: bytes };
+      const { scannedMasks, scannedTextRuns } = await import('@/formats/pdf-safe');
+      const targets = pdfTargets(replacement).flatMap((t) => {
+        const gm = parsed.globalMap[t.start];
+        if (!gm) return [{ pageIndex: -1, start: 0, end: 0, replacement: t.replacement, original: t.original }];
+        const pageEnd = parsed.globalMap[t.end - 1];
+        return [{
+          pageIndex: gm.pageIndex,
+          start: gm.offsetInPage,
+          end: pageEnd && pageEnd.pageIndex === gm.pageIndex ? pageEnd.offsetInPage + 1 : gm.offsetInPage + (t.end - t.start),
+          replacement: t.replacement,
+          original: t.original,
+        }];
+      });
+      const masks = scannedMasks(parsed, targets);
+      // Scans are photographs of paper: JPEG keeps the file a sensible size.
+      const out = await safePdfOutput(parsed.originalBytes, masks, { scale: 200 / 72, kind: 'jpg' }, userKeptTexts(), scannedTextRuns(parsed, pdfTargets(replacement)), replacement.text);
+      return { bytesOutput: out.bytes, notes: out.notes };
     }
     default:
       return { textOutput: replacement.text };
@@ -1274,4 +1425,43 @@ export function canEmitOutput(): boolean {
   if (!s.validation.passed) return false;
   if (s.risk.kAnonymity < K_ANONYMITY_THRESHOLD && s.mode === 'ANONYMISE') return false;
   return true;
+}/** Errors from the PDF reader, in plain language (they reach the user). */
+function friendlyReadError(err: Error): string {
+  const name = err?.name ?? '';
+  const msg = err?.message ?? String(err);
+  if (name === 'PasswordException' || /password/i.test(msg)) {
+    return 'This PDF is protected with a password, so it cannot be read here. Open it in your PDF reader, save a copy without the password, and clean that copy.';
+  }
+  if (name === 'InvalidPDFException' || /Invalid PDF|PDF header|Bad XRef|Missing PDF/i.test(msg)) {
+    return 'This PDF is damaged or is not a real PDF, so it could not be read. Nothing was made. Try saving it again from the program that created it.';
+  }
+  if (name === 'AbortError') return 'Cancelled. Nothing was made.';
+  return msg;
 }
+
+/** One switch for the slow PDF work (reading pictures, building and checking the output). */
+let pdfAbort: AbortController | null = null;
+function newPdfSignal(): AbortSignal {
+  pdfAbort?.abort();
+  pdfAbort = new AbortController();
+  return pdfAbort.signal;
+}
+/** Stop PDF work in progress: nothing partial is kept or offered. */
+export function cancelPdfWork(): void {
+  pdfAbort?.abort();
+  pdfAbort = null;
+}
+
+/** Text the user said is not identifying (dismissed or kept): the read-back check leaves it alone. */
+function userKeptTexts(): string[] {
+  const s = getSession();
+  const text = s.originalText ?? '';
+  const fromKey = (k: string) => {
+    const [a, b] = k.split(':').map(Number);
+    return Number.isFinite(a) && Number.isFinite(b) ? text.slice(a, b) : '';
+  };
+  const kept = Object.entries(s.uncertainSpanDecisions).filter(([, v]) => v === false).map(([k]) => fromKey(k));
+  return [...Array.from(s.userDismissedSpanKeys).map(fromKey), ...kept].filter(Boolean);
+}
+
+

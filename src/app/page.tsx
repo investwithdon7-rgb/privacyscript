@@ -1,5 +1,7 @@
 'use client';
 
+import { PdfSafetyNotice } from '@/components/PdfSafetyNotice';
+
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { Brand } from '@/components/Brand';
@@ -54,6 +56,7 @@ export default function LandingPage() {
           AI tool. Then remove or mask it on your own device, ready for GDPR, HIPAA, EHDS and
           research use.
         </p>
+        <PdfSafetyNotice />
 
         <div className="mt-12 grid md:grid-cols-2 gap-4">
           <button
