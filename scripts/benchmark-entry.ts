@@ -2,7 +2,23 @@
  * Bundled entry for scripts/benchmark.mjs: runs the app's rule engine on one
  * document and scores it against gold identifier spans.
  */
-import { detect } from '@/engine/detect';
+import { detect, type Span } from '@/engine/detect';
+
+export type Mode = 'rules' | 'model' | 'combined' | 'combined+possible';
+
+let pipe: unknown = null;
+/** Load the default name model through the app's own code (Node, onnxruntime). */
+export async function loadModel(cacheDir: string): Promise<void> {
+  const tx = await import('@xenova/transformers');
+  tx.env.cacheDir = cacheDir;
+  const { loadNerPipeline } = await import('@/engine/ner');
+  pipe = await loadNerPipeline('multilingual');
+}
+/** Name-model spans for a text, exactly as the app produces them. */
+export async function modelSpans(text: string): Promise<Span[]> {
+  const { nerOnText } = await import('@/engine/ner');
+  return nerOnText(pipe as never, text, { model: 'multilingual' });
+}
 
 export type GoldClass = 'direct' | 'quasi' | 'clinical' | 'ignore';
 
@@ -22,15 +38,26 @@ export interface DocScore {
   /** Possible names offered for review (not hidden). */
   offered: number;
   ms: number;
+  /** Gold identifiers whose exact span (trimmed) is one detected span. */
+  exact: number;
+  /** Detected spans, and those touching a gold identifier (precision). */
+  predicted: number;
+  predictedTrue: number;
 }
 
 const ALNUM = /[\p{L}\p{N}]/u;
 
-export function scoreDoc(text: string, gold: Gold[]): DocScore {
+export function scoreDoc(text: string, gold: Gold[], ner: Span[] = [], mode: Mode = 'rules'): DocScore {
   const t0 = performance.now();
-  const det = detect(text, []);
+  const det = detect(text, mode === 'rules' ? [] : ner);
   const ms = performance.now() - t0;
-  const found = [...det.spans, ...det.quasiSpans];
+  const confidentNer = ner.filter((s) => (s.confidence ?? 1) >= 0.85);
+  const found: Span[] =
+    mode === 'model'
+      ? confidentNer
+      : mode === 'combined+possible'
+        ? [...det.spans, ...det.quasiSpans, ...(det.uncertainSpans ?? [])]
+        : [...det.spans, ...det.quasiSpans];
   const covered = new Uint8Array(text.length);
   for (const s of found) covered.fill(1, Math.max(0, s.start), Math.min(text.length, s.end));
 
@@ -59,5 +86,22 @@ export function scoreDoc(text: string, gold: Gold[]): DocScore {
     if (c) clinicalHit.push({ label: s.label, text: text.slice(s.start, s.end), goldLabel: c.label });
     else extra.push({ label: s.label, text: text.slice(s.start, s.end) });
   }
-  return { gold: scored, extra, clinicalHit, offered: det.uncertainSpans?.length ?? 0, ms };
+  const trim = (a: number, b: number) => {
+    while (a < b && !ALNUM.test(text[a])) a++;
+    while (b > a && !ALNUM.test(text[b - 1])) b--;
+    return a + ':' + b;
+  };
+  const foundKeys = new Set(found.map((s) => trim(s.captureStart ?? s.start, s.captureEnd ?? s.end)));
+  const exact = ids.filter((g) => foundKeys.has(trim(g.start, g.end))).length;
+  const predictedTrue = found.filter((s) => gold.some((g) => g.cls !== 'clinical' && overlaps(s, g))).length;
+  return {
+    gold: scored,
+    extra,
+    clinicalHit,
+    offered: det.uncertainSpans?.length ?? 0,
+    ms,
+    exact,
+    predicted: found.length,
+    predictedTrue,
+  };
 }

@@ -44,6 +44,9 @@ const SPLIT = opt('split', 'dev');
 const ONLY = opt('only', null);
 const LIMIT = Number(opt('limit', '0')) || Infinity;
 const EXAMPLES = Number(opt('examples', '6'));
+// --mode rules (default) | model | combined | combined+possible (name model; cached in benchmark-data/models)
+const MODE = opt('mode', 'rules');
+const MODEL_CACHE = opt('model-cache', path.join(DATA, 'models'));
 
 const outfile = path.join(root, '.benchmark.cjs');
 esbuild.buildSync({
@@ -57,7 +60,8 @@ esbuild.buildSync({
   loader: { '.json': 'json' },
   logLevel: 'error',
 });
-const { scoreDoc } = require(outfile);
+const { scoreDoc, loadModel, modelSpans } = require(outfile);
+if (MODE !== 'rules') await loadModel(MODEL_CACHE);
 
 // ─── Label classes ──────────────────────────────────────────────────────────
 // direct: must be hidden (HIPAA Safe Harbor / GDPR direct identifiers).
@@ -192,11 +196,27 @@ for (const [name, load] of Object.entries(DATASETS)) {
   const clinical = new Map();
   let offered = 0;
   let ms = 0;
+  let modelMs = 0;
+  const agg = { exact: 0, ids: 0, predicted: 0, predictedTrue: 0, docs: 0, leakDocs: 0, clinGold: 0, clinHit: 0 };
   for (const d of docs) {
     for (const g of d.gold) {
       if (g.cls !== 'clinical' && allowedByPolicy(g.label, d.text.slice(g.start, g.end))) g.cls = 'ignore';
     }
-    const r = scoreDoc(d.text, d.gold);
+    let ner = [];
+    if (MODE !== 'rules') {
+      const t0 = performance.now();
+      ner = await modelSpans(d.text);
+      modelMs += performance.now() - t0;
+    }
+    const r = scoreDoc(d.text, d.gold, ner, MODE);
+    agg.docs++;
+    agg.exact += r.exact;
+    agg.predicted += r.predicted;
+    agg.predictedTrue += r.predictedTrue;
+    agg.ids += r.gold.filter((g) => g.cls === 'direct' || g.cls === 'quasi').length;
+    if (r.gold.some((g) => g.cls === 'direct' && g.status !== 'hidden')) agg.leakDocs++;
+    agg.clinGold += d.gold.filter((g) => g.cls === 'clinical').length;
+    agg.clinHit += r.clinicalHit.length;
     // BENCH_DUMP=<file>: one line per identifier, to diff two rule versions.
     if (process.env.BENCH_DUMP) {
       const lines = r.gold
@@ -258,7 +278,22 @@ for (const [name, load] of Object.entries(DATASETS)) {
       console.log(`    clinical ${k} ×${v.length}: ${v.slice(0, EXAMPLES).map((t) => JSON.stringify(t)).join('  ').slice(0, 300)}`);
     }
   }
-  summary.push({ name, docs: docs.length, direct: tot.direct, quasi: tot.quasi, extra: nExtra, clinical: nClin });
+  const allIds = [tot.direct[0] + tot.quasi[0], tot.direct[1] + tot.quasi[1]];
+  const recall = allIds[1] ? allIds[0] / allIds[1] : 0;
+  const precision = agg.predicted ? agg.predictedTrue / agg.predicted : 0;
+  const f1 = recall + precision ? (2 * recall * precision) / (recall + precision) : 0;
+  const m = {
+    mode: MODE,
+    exactRecall: agg.ids ? agg.exact / agg.ids : 0,
+    precision,
+    f1,
+    docLeak: agg.docs ? agg.leakDocs / agg.docs : 0,
+    clinicalPreserved: agg.clinGold ? 1 - agg.clinHit / agg.clinGold : null,
+    modelMsPerDoc: Math.round(modelMs / Math.max(1, docs.length)),
+  };
+  const p1 = (x) => (x === null ? '-' : (100 * x).toFixed(1) + '%');
+  console.log('  mode ' + MODE + ': exact-span recall ' + p1(m.exactRecall) + '   precision ' + p1(precision) + '   F1 ' + p1(f1) + '   docs with a direct identifier left ' + p1(m.docLeak) + '   clinical preserved ' + p1(m.clinicalPreserved) + '   model ' + m.modelMsPerDoc + ' ms/doc');
+  summary.push({ name, docs: docs.length, direct: tot.direct, quasi: tot.quasi, extra: nExtra, clinical: nClin, ...m });
   details[name] = Object.fromEntries(Array.from(byLabel.entries()).map(([k, e]) => [k, { ...e, missed: e.missed.slice(0, 200), partials: e.partials.slice(0, 100) }]));
 }
 
@@ -267,4 +302,4 @@ console.log('  dataset          docs   direct hidden   quasi hidden   unlabelled
 for (const s of summary) {
   console.log(`  ${s.name.padEnd(15)} ${String(s.docs).padStart(5)}   ${pct(...s.direct).padStart(13)}   ${pct(...s.quasi).padStart(12)}   ${String(s.extra).padStart(10)}   ${String(s.clinical).padStart(15)}`);
 }
-if (fs.existsSync(DATA)) fs.writeFileSync(path.join(DATA, `report-${SPLIT}.json`), JSON.stringify({ summary, details }, null, 1));
+if (fs.existsSync(DATA)) fs.writeFileSync(path.join(DATA, MODE === 'rules' ? `report-${SPLIT}.json` : `report-${SPLIT}-${MODE}.json`), JSON.stringify({ summary, details }, null, 1));
