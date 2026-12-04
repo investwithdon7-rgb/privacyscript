@@ -252,3 +252,19 @@ describe('text read from pictures on typed pages', () => {
     expect(scrubRuns(runs, boxed, [vp])[0].text).toBe('Call [REMOVED] today');
   });
 });
+
+describe('compressed page pictures', () => {
+  it('embeds pre-compressed grey pixels as an image the final check accepts', async () => {
+    const { deflateSync } = await import('node:zlib');
+    const { assembleImagePdf, verifyFinalPdf } = await import('@/formats/pdf-safe');
+    const px = new Uint8Array(40 * 20).fill(255);
+    const out = await assembleImagePdf([
+      { widthPt: 200, heightPt: 100, bytes: new Uint8Array(deflateSync(px)), kind: 'flate', pixelWidth: 40, pixelHeight: 20, gray: true },
+    ]);
+    expect((await verifyFinalPdf(out, { pageCount: 1, originals: [] })).problems).toEqual([]);
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const doc = await pdfjs.getDocument({ data: out }).promise;
+    const ops = await (await doc.getPage(1)).getOperatorList();
+    expect(ops.fnArray).toContain(pdfjs.OPS.paintImageXObject);
+  });
+});

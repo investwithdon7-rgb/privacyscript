@@ -22,7 +22,21 @@
  * pixels, so rotated and cropped pages are handled by the same code.
  */
 
-import { PDFArray, PDFDocument, PDFDict, PDFName, PDFRawStream, PDFStream, PDFRef, StandardFonts, degrees } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDocument,
+  PDFDict,
+  PDFName,
+  PDFRawStream,
+  PDFStream,
+  PDFRef,
+  StandardFonts,
+  degrees,
+  pushGraphicsState,
+  popGraphicsState,
+  concatTransformationMatrix,
+  drawObject,
+} from 'pdf-lib';
 import type { PdfIngest, PdfTextItem, RedactionStyle } from '@/formats/pdf-typed';
 import type { ScannedPdfIngest, ScannedPdfPage } from '@/formats/pdf-scanned';
 
@@ -280,9 +294,46 @@ export interface PagePicture {
   widthPt: number;
   heightPt: number;
   bytes: Uint8Array;
-  kind: 'png' | 'jpg';
+  /** png/jpg: encoded file; flate: zlib-compressed raw pixels (see deflatePixels). */
+  kind: 'png' | 'jpg' | 'flate';
+  /** For 'flate' pictures. */
+  pixelWidth?: number;
+  pixelHeight?: number;
+  gray?: boolean;
   /** Invisible, selectable text made only from the cleaned text. */
   text?: PlacedText[];
+}
+
+/**
+ * Compress a page's pixels at once (zlib, what PDF's FlateDecode reads), as
+ * one grey channel when the page has no colour. pdf-lib's own PNG embedding
+ * keeps every page decoded until the file is saved (~6 MB a page); this
+ * keeps only the compressed bytes.
+ */
+async function deflatePixels(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number
+): Promise<{ bytes: Uint8Array; kind: 'flate'; pixelWidth: number; pixelHeight: number; gray: boolean }> {
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  let gray = true;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (rgba[i] !== rgba[i + 1] || rgba[i] !== rgba[i + 2]) {
+      gray = false;
+      break;
+    }
+  }
+  const raw = new Uint8Array(w * h * (gray ? 1 : 3));
+  for (let i = 0, j = 0; i < rgba.length; i += 4) {
+    raw[j++] = rgba[i];
+    if (!gray) {
+      raw[j++] = rgba[i + 1];
+      raw[j++] = rgba[i + 2];
+    }
+  }
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  return { bytes, kind: 'flate', pixelWidth: w, pixelHeight: h, gray };
 }
 
 /** The fixed font of the text layer: a standard PDF font, nothing embedded. */
@@ -294,9 +345,31 @@ export async function assembleImagePdf(pictures: PagePicture[]): Promise<Uint8Ar
   const font = needsFont ? await doc.embedFont(TEXT_LAYER_FONT) : null;
   const charset = font ? new Set(font.getCharacterSet()) : null;
   for (const pic of pictures) {
-    const img = pic.kind === 'png' ? await doc.embedPng(pic.bytes) : await doc.embedJpg(pic.bytes);
     const page = doc.addPage([pic.widthPt, pic.heightPt]);
-    page.drawImage(img, { x: 0, y: 0, width: pic.widthPt, height: pic.heightPt });
+    if (pic.kind === 'flate') {
+      // Already-compressed pixels go in as they are: no decoding, no copy.
+      const ref = doc.context.register(
+        doc.context.stream(pic.bytes, {
+          Type: 'XObject',
+          Subtype: 'Image',
+          Width: pic.pixelWidth!,
+          Height: pic.pixelHeight!,
+          ColorSpace: pic.gray ? 'DeviceGray' : 'DeviceRGB',
+          BitsPerComponent: 8,
+          Filter: 'FlateDecode',
+        })
+      );
+      const name = page.node.newXObject('Im', ref);
+      page.pushOperators(
+        pushGraphicsState(),
+        concatTransformationMatrix(pic.widthPt, 0, 0, pic.heightPt, 0, 0),
+        drawObject(name),
+        popGraphicsState()
+      );
+    } else {
+      const img = pic.kind === 'png' ? await doc.embedPng(pic.bytes) : await doc.embedJpg(pic.bytes);
+      page.drawImage(img, { x: 0, y: 0, width: pic.widthPt, height: pic.heightPt });
+    }
     if (!font || !charset) continue;
     for (const run of pic.text ?? []) {
       // Characters the standard font can't encode become "?" (the picture
@@ -567,7 +640,7 @@ export async function renderSafePdf(
       const pageMasks = masks.filter((m) => m.pageIndex === n - 1);
       // A failed draw (out of memory, a lost canvas) is retried once with a
       // fresh canvas; a second failure stops the file.
-      const { blob, vp } = await withRetry(async () => {
+      const { vp, pic } = await withRetry(async () => {
         const vp = page.getViewport({ scale });
         const canvas = document.createElement('canvas');
         try {
@@ -590,11 +663,15 @@ export async function renderSafePdf(
           pageMasks.forEach((m, i) => {
             if (m.replacement) writeReplacement(ctx, polys[i], m.replacement, style.ink);
           });
-          const blob = await new Promise<Blob | null>((res) =>
-            canvas.toBlob(res, opts.kind === 'png' ? 'image/png' : 'image/jpeg', 0.88)
-          );
+          if (opts.kind === 'png') {
+            // Lossless, compressed right away (grey when the page has no
+            // colour): only compressed bytes are kept between pages.
+            const pic = await deflatePixels(ctx, canvas.width, canvas.height);
+            return { vp, pic };
+          }
+          const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.88));
           if (!blob) throw new Error('A page picture could not be made.');
-          return { blob, vp };
+          return { vp, pic: { bytes: new Uint8Array(await blob.arrayBuffer()), kind: 'jpg' as const } };
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -603,8 +680,7 @@ export async function renderSafePdf(
       pictures.push({
         widthPt: vp.width / scale,
         heightPt: vp.height / scale,
-        bytes: new Uint8Array(await blob.arrayBuffer()),
-        kind: opts.kind,
+        ...pic,
         text: opts.textRuns ? placeRuns(opts.textRuns.filter((r) => r.pageIndex === n - 1), vp1) : undefined,
       });
       page.cleanup();
@@ -773,6 +849,12 @@ export async function readBackFinalPdf(
         }
       }, opts.signal);
       page.cleanup();
+      // A page with boxes always shows at least their codes. Nothing readable
+      // means the page came out blank or unreadable, and an empty read proves
+      // nothing: stop.
+      if (words.length === 0 && masks.some((m) => m.pageIndex === n - 1 && m.replacement)) {
+        throw new Error(`Page ${n} of the cleaned PDF could not be read back for checking. No PDF was made.`);
+      }
 
       // Box areas on this page, in check pixels (output pages are the source
       // pages as displayed, so scale is the only difference).
