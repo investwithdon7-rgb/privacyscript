@@ -102,9 +102,11 @@ export function assessRisk(input: RiskInput): RiskAssessment {
       .filter((s) => SENSITIVE_LABELS.has(s.label) && !retainedLabels.has(s.label))
       .map((s) => s.label)
   );
-  const lValue = retainedCount === 0
-    ? Infinity
-    : retainedSensitive.size + detectedSensitive.size;
+  // l-diversity is about sensitive attributes: with none present it does not
+  // apply (it is not "0"), so it must not lower k. Before this, keeping one
+  // institution name with no sensitive attribute scored HIGH risk.
+  const sensitiveCount = retainedSensitive.size + detectedSensitive.size;
+  const lValue = retainedCount === 0 || sensitiveCount === 0 ? Infinity : sensitiveCount;
 
   if (isFinite(lValue) && lValue < 2) {
     reasons.push(

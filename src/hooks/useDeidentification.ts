@@ -422,7 +422,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
   } catch (err) {
     // A cancelled run is not an error; the page that cancelled resets itself.
     if (err instanceof NerCancelledError) return;
-    updateSession({ error: (err as Error).message, nerProgress: null });
+    updateSession({ error: friendlyReadError(err as Error), nerProgress: null, scanProgress: null });
   }
 }
 
@@ -1002,7 +1002,7 @@ export async function finalise(): Promise<void> {
       stageIndex: 6,
     });
   } catch (err) {
-    updateSession({ error: (err as Error).message });
+    updateSession({ error: friendlyReadError(err as Error) });
   }
 }
 
@@ -1425,7 +1425,21 @@ export function canEmitOutput(): boolean {
   if (!s.validation.passed) return false;
   if (s.risk.kAnonymity < K_ANONYMITY_THRESHOLD && s.mode === 'ANONYMISE') return false;
   return true;
-}/** One switch for the slow PDF work (reading pictures, building and checking the output). */
+}/** Errors from the PDF reader, in plain language (they reach the user). */
+function friendlyReadError(err: Error): string {
+  const name = err?.name ?? '';
+  const msg = err?.message ?? String(err);
+  if (name === 'PasswordException' || /password/i.test(msg)) {
+    return 'This PDF is protected with a password, so it cannot be read here. Open it in your PDF reader, save a copy without the password, and clean that copy.';
+  }
+  if (name === 'InvalidPDFException' || /Invalid PDF|PDF header|Bad XRef|Missing PDF/i.test(msg)) {
+    return 'This PDF is damaged or is not a real PDF, so it could not be read. Nothing was made. Try saving it again from the program that created it.';
+  }
+  if (name === 'AbortError') return 'Cancelled. Nothing was made.';
+  return msg;
+}
+
+/** One switch for the slow PDF work (reading pictures, building and checking the output). */
 let pdfAbort: AbortController | null = null;
 function newPdfSignal(): AbortSignal {
   pdfAbort?.abort();
