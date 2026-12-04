@@ -1112,7 +1112,8 @@ function mergeTabularRisk(
   kThreshold: number,
   mode: Mode
 ): RiskAssessment {
-  const k = Math.min(base.kAnonymity, isFinite(tabRisk.k) ? tabRisk.k : base.kAnonymity);
+  // Empirical k across rows (no kept quasi columns: everyone is one group).
+  const k = isFinite(tabRisk.k) ? tabRisk.k : tabRisk.totalRows;
   const reasons = base.reasons.filter((r) => r !== 'All quasi-identifiers suppressed or generalised.');
   if (tabRisk.quasiColumns.length > 0) {
     reasons.unshift(
@@ -1418,13 +1419,32 @@ export async function rerenderDocxOutput(): Promise<void> {
 }
 
 export function canEmitOutput(): boolean {
-  const s = getSession();
-  if (!s.risk || !s.validation) return false;
-  if (s.scriptWarning?.severity === 'UNREADABLE') return false;
-  if (s.scriptWarning?.severity === 'PARTIAL' && !s.scriptAcknowledged) return false;
-  if (!s.validation.passed) return false;
-  if (s.risk.kAnonymity < K_ANONYMITY_THRESHOLD && s.mode === 'ANONYMISE') return false;
-  return true;
+  return releaseBlockReason() === null;
+}
+
+/**
+ * Why the cleaned file may not be released, or null if it may. Mandatory
+ * checks come first: a reviewer's sign-off never overrides them.
+ */
+export function releaseBlockReason(s = getSession()): string | null {
+  if (s.error) return s.error;
+  if (!s.risk || !s.validation) return 'The checks have not finished.';
+  if (s.scriptWarning?.severity === 'UNREADABLE') return 'Most of this file is in a script PrivacyScript cannot read, so it could not be checked.';
+  if (s.scriptWarning?.severity === 'PARTIAL' && !s.scriptAcknowledged) return 'Parts of this file could not be checked and have not been reviewed.';
+  if (!s.validation.passed) return 'An original identifier was found in the cleaned file.';
+  if (s.mode === 'ANONYMISE') {
+    const threshold = COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_ANON']?.kThreshold ?? K_ANONYMITY_THRESHOLD;
+    if (s.risk.kAnonymity !== null) {
+      // Datasets: empirical k across rows.
+      if (s.risk.kAnonymity < threshold) return `Too identifiable to count as anonymous (k = ${s.risk.kAnonymity}, needs ${threshold}).`;
+    } else {
+      // One record: no k; kept high-risk details must go, then a reviewer signs off.
+      if (s.risk.mustRemove.length > 0) return `Remove ${s.risk.mustRemove.join(' and ')} before anonymising.`;
+      if (s.anonReview?.outcome === 'not-anonymous') return 'The review found that the person could still be identified, so this cannot be released as anonymised. Use Pseudonymise instead.';
+      if (s.anonReview?.outcome !== 'approved') return 'A reviewer assessment is needed before an anonymised file can be released.';
+    }
+  }
+  return null;
 }/** Errors from the PDF reader, in plain language (they reach the user). */
 function friendlyReadError(err: Error): string {
   const name = err?.name ?? '';

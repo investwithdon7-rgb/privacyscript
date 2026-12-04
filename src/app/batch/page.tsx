@@ -1,5 +1,6 @@
 'use client';
 
+import { AnonymisationReview } from '@/components/AnonymisationReview';
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Brand } from '@/components/Brand';
@@ -57,7 +58,7 @@ const heading = 'mono text-xs uppercase tracking-widest text-[color:var(--color-
 
 export default function BatchPage() {
   const router = useRouter();
-  const { state, analyse, cancel, decide, decideAll, setReadable, release, downloadZip, downloadKey, reset } =
+  const { state, analyse, cancel, decide, decideAll, setReadable, setAnonReview, release, downloadZip, downloadKey, reset } =
     useBatchDeidentification();
   const [profileId, setProfileId] = useState<ComplianceProfileId>(DEFAULT_COMPLIANCE_PROFILE);
   const [showProfiles, setShowProfiles] = useState(false);
@@ -381,9 +382,18 @@ export default function BatchPage() {
                   </ul>
                 )}
 
+                {state.mode === 'ANONYMISE' && (
+                  <AnonymisationReview onChange={setAnonReview} scope="these files" />
+                )}
+
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
                   <button type="button" className="btn-secondary" onClick={reset}>Start again</button>
                   <div className="flex flex-wrap items-center gap-3">
+                    {state.mode === 'ANONYMISE' && state.anonReview?.outcome !== 'approved' && (
+                      <span className="text-sm" style={{ color: 'var(--color-warning)' }}>
+                        Complete the anonymisation check above to continue.
+                      </span>
+                    )}
                     {undecided > 0 && (
                       <span className="text-sm" style={{ color: 'var(--color-warning)' }}>
                         Decide on {undecided} more passage{undecided === 1 ? '' : 's'} to continue.
@@ -392,7 +402,7 @@ export default function BatchPage() {
                     <button
                       type="button"
                       className="btn-primary disabled:opacity-40 disabled:cursor-not-allowed"
-                      disabled={undecided > 0 || processable === 0}
+                      disabled={undecided > 0 || processable === 0 || (state.mode === 'ANONYMISE' && state.anonReview?.outcome !== 'approved')}
                       onClick={() => void release()}
                     >
                       Release {processable} de-identified file{processable === 1 ? '' : 's'}

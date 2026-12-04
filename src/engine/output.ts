@@ -16,8 +16,11 @@ export interface AuditLog {
   spansFound: number;
   replacementsMade: number;
   riskLevel: string;
-  kAnonymity: number;
+  /** null = not applicable (one record): never a made-up number. */
+  kAnonymity: number | null;
   lDiversity?: number;
+  /** Reviewer sign-off for anonymising one document (answers, outcome, time; no content). */
+  reviewerAssessment?: import('@/engine/anon-review').AnonReviewRecord;
   breakdown: RiskAssessment['breakdown'];
   validationPassed: boolean;
   /** Original text NEVER appears here — only labels and counts. */
@@ -296,7 +299,14 @@ export async function generateComplianceReportPdf(
   // ── Risk assessment ───────────────────────────────────────────────────
   section('3. Risk Assessment');
   row('Risk level', audit.riskLevel, audit.riskLevel === 'HIGH' ? danger : audit.riskLevel === 'MEDIUM' ? warning : success);
-  row('k-anonymity score', String(audit.kAnonymity));
+  row('k-anonymity', audit.kAnonymity === null ? 'Not applicable (single record)' : String(audit.kAnonymity));
+  if (audit.reviewerAssessment) {
+    const r = audit.reviewerAssessment;
+    row('Reviewer assessment', r.outcome === 'approved' ? 'No identification risk found by the reviewer' : 'Identification risk remains: not released as anonymised');
+    row('Questions answered', Object.entries(r.answers).map(([k, v]) => `${k}: ${v}`).join(', '));
+    row('Recipients', r.recipients);
+    row('Reviewed at', r.at);
+  }
   row('l-diversity', audit.lDiversity != null ? (audit.lDiversity >= 99 ? '∞ (no sensitive attrs)' : String(audit.lDiversity)) : 'N/A');
   row('Validation passed', audit.validationPassed ? 'YES' : 'NO', audit.validationPassed ? success : danger);
   if (nerLeakCount > 0) {
@@ -337,7 +347,9 @@ export async function generateComplianceReportPdf(
       'Outcome',
       pseudo
         ? 'Pseudonymised (GDPR Art. 4(5)): the output is still personal data. Re-identification needs the key file, held separately by the controller.'
-        : `Anonymised to the tool's threshold (k = ${audit.kAnonymity}). Whether the output is anonymous under GDPR Recital 26 depends on the means reasonably likely to be used, including the context it is shared in.`,
+        : audit.kAnonymity === null
+          ? `Anonymisation of one record: identifiers removed and a reviewer assessed the cleaned file (direct identifiers, context, singling out, linking, inference) for the stated recipients. This sign-off does not by itself establish anonymity under GDPR Recital 26: the data controller remains responsible for that assessment.`
+          : `Anonymised to the tool's threshold (k = ${audit.kAnonymity}). Whether the output is anonymous under GDPR Recital 26 depends on the means reasonably likely to be used, including the context it is shared in.`,
     ],
     [
       'Residual risks',

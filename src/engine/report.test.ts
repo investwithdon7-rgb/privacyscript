@@ -9,7 +9,7 @@ const audit = (notes: string[], l: number) =>
     outputSize: 900,
     detectedSpans: [],
     replacementsMade: 3,
-    risk: { level: 'LOW', kAnonymity: 10, lDiversity: l, reasons: ['All quasi-identifiers suppressed or generalised.'], breakdown: [{ label: 'NAME', count: 3, action: 'redacted' }] },
+    risk: { level: 'LOW', kAnonymity: 10, mustRemove: [], lDiversity: l, reasons: ['All quasi-identifiers suppressed or generalised.'], breakdown: [{ label: 'NAME', count: 3, action: 'redacted' }] },
     validationPassed: true,
     notes,
   });

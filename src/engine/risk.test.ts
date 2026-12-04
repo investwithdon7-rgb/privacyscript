@@ -16,7 +16,8 @@ describe('single-record risk', () => {
   it('one kept institution, no sensitive attribute: not HIGH (l-diversity does not apply)', () => {
     const r = assessRisk({ detectedSpans: [], retainedQuasiSpans: [q('INSTITUTION')], recordCount: 1 });
     expect(r.level).toBe('LOW');
-    expect(r.kAnonymity).toBeGreaterThanOrEqual(5);
+    expect(r.kAnonymity).toBeNull(); // one record: not applicable, never a made-up number
+    expect(r.mustRemove).toEqual([]);
   });
 
   it('a kept rare-disease code is still HIGH', () => {
@@ -31,5 +32,35 @@ describe('single-record risk', () => {
       recordCount: 1,
     });
     expect(r.level).toBe('HIGH');
+  });
+});
+
+describe('reviewer sign-off and the release gate', () => {
+  it('approves only when every answer is no, recipients are set and outside information was considered', async () => {
+    const { reviewOutcome, reviewRecord } = await import('@/engine/anon-review');
+    const all = { direct: 'no', context: 'no', singling: 'no', linking: 'no', inference: 'no' } as const;
+    expect(reviewOutcome({ answers: all, recipients: 'partner', externalInfoConsidered: false })).toBe('incomplete');
+    expect(reviewOutcome({ answers: { ...all, context: 'yes' }, recipients: 'partner', externalInfoConsidered: true })).toBe('not-anonymous');
+    const rec = reviewRecord({ answers: all, recipients: 'public', externalInfoConsidered: true })!;
+    expect(rec.outcome).toBe('approved');
+    expect(Object.keys(rec)).toEqual(['answers', 'recipients', 'externalInfoConsidered', 'outcome', 'at']);
+  });
+
+  it('blocks anonymised release of one record without sign-off, and never lets sign-off override a failed check', async () => {
+    const { releaseBlockReason } = await import('@/hooks/useDeidentification');
+    const { getSession } = await import('@/state/session');
+    const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
+    const approved = { answers: { direct: 'no', context: 'no', singling: 'no', linking: 'no', inference: 'no' }, recipients: 'partner', externalInfoConsidered: true, outcome: 'approved', at: 'x' } as const;
+    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null };
+    expect(releaseBlockReason(base)).toMatch(/reviewer assessment/);
+    expect(releaseBlockReason({ ...base, anonReview: approved })).toBeNull();
+    expect(releaseBlockReason({ ...base, anonReview: { ...approved, outcome: 'not-anonymous' } })).toMatch(/Pseudonymise/);
+    // A failed leak check blocks even with sign-off.
+    expect(releaseBlockReason({ ...base, anonReview: approved, validation: { passed: false, leaks: [], originalsLeaked: ['x'] } as never })).toMatch(/original identifier/);
+    // A kept rare-disease code blocks even with sign-off.
+    const rare = assessRisk({ detectedSpans: [], retainedQuasiSpans: [q('RARE_DISEASE_ICD')], recordCount: 1 });
+    expect(releaseBlockReason({ ...base, risk: rare, anonReview: approved })).toMatch(/Remove/);
+    // Pseudonymise needs no sign-off.
+    expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE' })).toBeNull();
   });
 });

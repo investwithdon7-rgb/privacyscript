@@ -3,7 +3,10 @@ import type { Span } from '@/engine/detect';
 
 export interface RiskAssessment {
   level: RiskLevel;
-  kAnonymity: number;
+  /** Smallest group of matching records; null = not applicable (one record). */
+  kAnonymity: number | null;
+  /** Kept details that must be removed before a record can be anonymised. */
+  mustRemove: string[];
   /**
    * l-diversity: number of distinct sensitive attribute label types retained in
    * the output. If 0 quasi-identifiers are retained, l = Infinity. A value of
@@ -45,46 +48,38 @@ interface RiskInput {
 }
 
 /**
- * Compute a conservative single-record k-anonymity estimate based on the
- * quasi-identifiers that remain in the output. With a single record we cannot
- * empirically compute k, so we infer risk from the *combination* of retained
- * quasi-identifiers:
+ * Risk for ONE record (a letter, transcript, PDF). k-anonymity needs a group
+ * of records, so for one record it is not applicable (`kAnonymity: null`):
+ * no number is made up. What can be said:
  *
- *  - 0 retained → k effectively unbounded (call it K_THRESHOLD + 5)
- *  - 1 retained → k ~ K_THRESHOLD (acceptable for low-uniqueness fields)
- *  - 2 retained → k = 3 (medium risk)
- *  - 3+ retained → k = 1 (likely unique combination)
+ *  - Kept quasi-identifiers that are known to single people out (a rare
+ *    disease code; institution together with occupation) must be removed
+ *    before the record can be anonymised (`mustRemove`, level HIGH).
+ *  - Two or more kept quasi-identifier types: MEDIUM (their combination
+ *    may be unique; a person must judge it).
+ *  - l-diversity is reported when sensitive attributes are present.
  *
- * Also computes l-diversity: the number of distinct sensitive attribute label
- * types that survive in the retained quasi-identifier set.
- *
- * This is the same logic Presidio's risk module uses for single-document mode.
- * When the user processes a CSV-style batch (v2), we'll switch to empirical k.
+ * Anonymisation of a single record is then decided by a reviewer's
+ * structured assessment (anon-review.ts), never by a score. Datasets
+ * (surveys) get an empirical k from tabular.ts instead.
  */
 export function assessRisk(input: RiskInput): RiskAssessment {
-  const kThreshold = input.kThreshold ?? K_ANONYMITY_THRESHOLD;
   const reasons: string[] = [];
+  const mustRemove: string[] = [];
   const retainedLabels = new Set(input.retainedQuasiSpans.map((s) => s.label));
   const retainedCount = retainedLabels.size;
-
-  let k: number;
-  if (retainedCount === 0) k = kThreshold + 5;
-  else if (retainedCount === 1) k = kThreshold;
-  else if (retainedCount === 2) k = 3;
-  else k = 1;
+  void (input.kThreshold ?? K_ANONYMITY_THRESHOLD);
 
   if (retainedCount >= 2) {
-    reasons.push(
-      `${retainedCount} quasi-identifier types retained — their combination may be unique.`
-    );
+    reasons.push(`${retainedCount} quasi-identifier types kept: their combination may single someone out.`);
   }
   if (retainedLabels.has('RARE_DISEASE_ICD')) {
-    reasons.push('Rare-disease ICD code retained — high re-identification risk.');
-    k = Math.min(k, 2);
+    reasons.push('Rare-disease code kept: high re-identification risk.');
+    mustRemove.push('the rare-disease code');
   }
   if (retainedLabels.has('INSTITUTION') && retainedLabels.has('OCCUPATION')) {
-    reasons.push('Institution + occupation combination retained — likely unique.');
-    k = Math.min(k, 2);
+    reasons.push('Institution and occupation kept together: likely to identify someone.');
+    mustRemove.push('the institution or the occupation');
   }
 
   // ── l-diversity ──────────────────────────────────────────────────────────
@@ -112,12 +107,10 @@ export function assessRisk(input: RiskInput): RiskAssessment {
     reasons.push(
       `l-diversity = ${lValue} — sensitive attribute type is nearly deterministic from quasi-identifiers.`
     );
-    // Downgrade k slightly when l < 2.
-    k = Math.min(k, 2);
   }
 
   const level: RiskLevel =
-    k >= kThreshold ? 'LOW' : k >= 3 ? 'MEDIUM' : 'HIGH';
+    mustRemove.length > 0 ? 'HIGH' : retainedCount >= 2 || (isFinite(lValue) && lValue < 2) ? 'MEDIUM' : 'LOW';
 
   if (level === 'LOW' && reasons.length === 0) {
     reasons.push('All quasi-identifiers suppressed or generalised.');
@@ -139,7 +132,8 @@ export function assessRisk(input: RiskInput): RiskAssessment {
 
   return {
     level,
-    kAnonymity: k,
+    kAnonymity: null,
+    mustRemove,
     lDiversity: isFinite(lValue) ? lValue : 99,
     reasons,
     breakdown,

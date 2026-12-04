@@ -62,6 +62,8 @@ export interface BatchState {
   decisions: FlagDecisions;
   readable: boolean;
   finalised: FinalisedFile[];
+  /** Study-level reviewer sign-off for anonymised single documents. */
+  anonReview: import('@/engine/anon-review').AnonReviewRecord | null;
 }
 
 const INITIAL: BatchState = {
@@ -73,6 +75,7 @@ const INITIAL: BatchState = {
   decisions: {},
   readable: true,
   finalised: [],
+  anonReview: null,
 };
 
 export function useBatchDeidentification() {
@@ -157,6 +160,10 @@ export function useBatchDeidentification() {
   }, []);
 
   const setReadable = useCallback((readable: boolean) => setState((s) => ({ ...s, readable })), []);
+  const setAnonReview = useCallback(
+    (anonReview: import('@/engine/anon-review').AnonReviewRecord | null) => setState((s) => ({ ...s, anonReview })),
+    []
+  );
 
   const release = useCallback(async () => {
     const s = state;
@@ -178,6 +185,7 @@ export function useBatchDeidentification() {
           readable: s.readable,
           decisions: s.decisions[p.id] ?? {},
           registry,
+          anonReview: s.anonReview,
         });
         finalised.push(f);
         patchItem(p.id, {
@@ -253,5 +261,6 @@ export function useBatchDeidentification() {
     setState(INITIAL);
   }, []);
 
-  return { state, analyse, cancel, decide, decideAll, setReadable, release, downloadZip, downloadKey, reset };
+  return { state,
+    setAnonReview, analyse, cancel, decide, decideAll, setReadable, release, downloadZip, downloadKey, reset };
 }

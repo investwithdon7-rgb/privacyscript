@@ -6,6 +6,9 @@ import { Brand } from '@/components/Brand';
 import { JourneySteps } from '@/components/JourneySteps';
 import { RiskBadge } from '@/components/RiskBadge';
 import { useSession } from '@/hooks/useSession';
+import { AnonymisationReview } from '@/components/AnonymisationReview';
+import { releaseBlockReason } from '@/hooks/useDeidentification';
+import { updateSession } from '@/state/session';
 import { COMPLIANCE_PROFILES } from '@/lib/constants';
 
 export default function ReviewPage() {
@@ -41,8 +44,11 @@ export default function ReviewPage() {
     );
   }
 
-  const canProceed =
-    s.risk.level !== 'HIGH' || acknowledged;
+  // Anonymising one record: no k; kept high-risk details block, then a
+  // reviewer signs off (that sign-off replaces the HIGH-risk tick here).
+  const singleAnon = s.mode === 'ANONYMISE' && s.risk.kAnonymity === null;
+  const blockReason = releaseBlockReason(s);
+  const canProceed = (singleAnon || s.risk.level !== 'HIGH' || acknowledged) && blockReason === null;
 
   const profile = COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_PSEUDO'];
   const nerLeaks = s.validation?.nerLeaks ?? [];
@@ -79,9 +85,13 @@ export default function ReviewPage() {
           <div className="grid md:grid-cols-4 gap-6">
             <Stat
               label="k-anonymity"
-              value={String(s.risk.kAnonymity)}
-              hint={`Threshold ${s.risk.kAnonymity >= profile.kThreshold ? 'met' : 'not met'} (k≥${profile.kThreshold})`}
-              tone={s.risk.kAnonymity >= profile.kThreshold ? 'good' : 'bad'}
+              value={s.risk.kAnonymity === null ? 'Not applicable' : String(s.risk.kAnonymity)}
+              hint={
+                s.risk.kAnonymity === null
+                  ? 'One record: k is measured only for datasets'
+                  : `Threshold ${s.risk.kAnonymity >= profile.kThreshold ? 'met' : 'not met'} (k≥${profile.kThreshold})`
+              }
+              tone={s.risk.kAnonymity === null ? 'neutral' : s.risk.kAnonymity >= profile.kThreshold ? 'good' : 'bad'}
             />
             <Stat
               label="l-diversity"
@@ -181,7 +191,29 @@ export default function ReviewPage() {
         </div>
 
         {/* HIGH risk acknowledgment */}
-        {s.risk.level === 'HIGH' && (s.validation?.passed ?? false) ? (
+        {/* Anonymising one record: remove high-risk details, then reviewer sign-off */}
+        {singleAnon && (s.validation?.passed ?? false) && !s.error ? (
+          s.risk.mustRemove.length > 0 ? (
+            <div className="mt-6 p-4 rounded-xl" style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid var(--color-danger)' }}>
+              <div className="font-semibold" style={{ color: 'var(--color-danger)' }}>Not anonymous yet</div>
+              <p className="text-sm mt-1">
+                You kept {s.risk.mustRemove.join(' and ')}, which can single someone out. Start again and tick it to
+                be hidden, or choose Pseudonymise.
+              </p>
+            </div>
+          ) : (
+            <AnonymisationReview
+              onChange={(rec) =>
+                updateSession({
+                  anonReview: rec,
+                  audit: s.audit ? { ...s.audit, reviewerAssessment: rec ?? undefined } : s.audit,
+                })
+              }
+            />
+          )
+        ) : null}
+
+        {s.risk.level === 'HIGH' && !singleAnon && (s.validation?.passed ?? false) ? (
           <div
             className="mt-6 p-4 rounded-xl"
             style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid var(--color-danger)' }}
@@ -190,7 +222,7 @@ export default function ReviewPage() {
               HIGH risk
             </div>
             <p className="text-sm mt-1 text-[color:var(--color-muted)]">
-              {s.risk.kAnonymity < profile.kThreshold
+              {s.risk.kAnonymity !== null && s.risk.kAnonymity < profile.kThreshold
                 ? `k-anonymity is below the threshold (${profile.kThreshold}) for ${profile.label}. You may proceed only if you accept the residual re-identification risk.`
                 : `${s.risk.reasons[0]} You may proceed only once you have checked this.`}
             </p>
@@ -201,7 +233,7 @@ export default function ReviewPage() {
                 onChange={(e) => setAcknowledged(e.target.checked)}
                 className="accent-[#EF4444]"
               />
-              {s.risk.kAnonymity >= profile.kThreshold && (s.format === 'IMAGE' || s.format === 'DICOM')
+              {(s.risk.kAnonymity === null || s.risk.kAnonymity >= profile.kThreshold) && (s.format === 'IMAGE' || s.format === 'DICOM')
                 ? 'I have checked the picture and confirm I have a lawful basis to proceed.'
                 : 'I accept the residual risk and confirm I have a lawful basis to proceed.'}
             </label>

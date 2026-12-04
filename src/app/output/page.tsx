@@ -6,6 +6,7 @@ import { Brand } from '@/components/Brand';
 import { JourneySteps } from '@/components/JourneySteps';
 import { DiffViewer } from '@/components/DiffViewer';
 import { DownloadPanel } from '@/components/DownloadPanel';
+import { releaseBlockReason } from '@/hooks/useDeidentification';
 import { PdfSafetyNotice } from '@/components/PdfSafetyNotice';
 import { NetworkLedger } from '@/components/NetworkLedger';
 import { useSession } from '@/hooks/useSession';
@@ -61,7 +62,14 @@ export default function OutputPage() {
           </div>
         </div>
 
-        <DownloadPanel mode={s.mode} />
+        {releaseBlockReason(s) === null ? (
+          <DownloadPanel mode={s.mode} />
+        ) : (
+          <div className="mt-6 p-4 rounded-xl" style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid var(--color-danger)' }}>
+            <div className="font-semibold" style={{ color: 'var(--color-danger)' }}>This file cannot be downloaded</div>
+            <div className="text-sm mt-1">{releaseBlockReason(s)}</div>
+          </div>
+        )}
         {s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED' ? <PdfSafetyNotice compact /> : null}
         <NetworkLedger />
 

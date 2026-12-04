@@ -143,6 +143,8 @@ export interface FinaliseOptions {
   /** Shared across the batch for study-wide numbering. */
   registry: LabelRegistry;
   ner?: NerRunner;
+  /** Study-level reviewer sign-off: needed to release single documents as anonymised. */
+  anonReview?: import('@/engine/anon-review').AnonReviewRecord | null;
 }
 
 const TEXT_MIME: Record<string, string> = {
@@ -223,8 +225,15 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
     heldBack = `Part of this file is in ${p.scriptWarning.scripts.join(', ') || 'a script'} that cannot be checked automatically. Open it on its own to review those passages.`;
   } else if (!validation.passed) {
     heldBack = `Original identifiers still appear in the output (${validation.originalsLeaked.length}). Open this file on its own to fix it.`;
-  } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity < profile.kThreshold) {
+  } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity !== null && risk.kAnonymity < profile.kThreshold) {
     heldBack = `Too identifiable to count as anonymous (k = ${risk.kAnonymity}, needs ${profile.kThreshold}).`;
+  } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity === null && risk.mustRemove.length > 0) {
+    heldBack = `Kept details single someone out: remove ${risk.mustRemove.join(' and ')}, then try again.`;
+  } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity === null && opts.anonReview?.outcome !== 'approved') {
+    heldBack =
+      opts.anonReview?.outcome === 'not-anonymous'
+        ? 'The reviewer found that people could still be identified: not released as anonymised. Use Pseudonymise instead.'
+        : 'Needs a reviewer assessment before release as anonymised.';
   }
 
   const notes: string[] = [];
@@ -257,7 +266,7 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
     outputName: `${audit.fileId}.deidentified.${outExt}`,
     output,
     mime,
-    audit,
+    audit: opts.mode === 'ANONYMISE' && risk.kAnonymity === null && opts.anonReview ? { ...audit, reviewerAssessment: opts.anonReview } : audit,
     risk,
     validation,
     mapping: replacement.mapping,

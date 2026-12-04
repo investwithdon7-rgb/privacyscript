@@ -36,6 +36,8 @@ export interface SessionState {
   originalSize: number;
   detection: DetectionResult | null;
   quasiToRedact: Set<string>;
+  /** Reviewer sign-off for anonymising one document (anon-review.ts). */
+  anonReview: import('@/engine/anon-review').AnonReviewRecord | null;
   /**
    * Per-span decisions for uncertain NER detections (confidence 0.5–0.85).
    * true = user confirmed (include in redaction), false = dismissed (skip).
@@ -106,6 +108,7 @@ const INITIAL: SessionState = {
   originalSize: 0,
   detection: null,
   quasiToRedact: new Set(),
+  anonReview: null,
   uncertainSpanDecisions: {},
   userAddedSpans: [],
   userDismissedSpanKeys: new Set(),
