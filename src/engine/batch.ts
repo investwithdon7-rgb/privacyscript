@@ -253,7 +253,8 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
   return {
     id: p.id,
     name: p.name,
-    outputName: `${p.name.replace(/\.[^.]+$/, '')}.deidentified.${outExt}`,
+    // Named by the run's random ID: original filenames often carry a name.
+    outputName: `${audit.fileId}.deidentified.${outExt}`,
     output,
     mime,
     audit,

@@ -80,7 +80,8 @@ describe('batch finalisation', () => {
     expect(textB).toContain(`Dr ${patelA}`);
     expect(textB).toContain('[identifying detail removed]');
     expect(outA.heldBack).toBeUndefined();
-    expect(outA.outputName).toBe('interview_01.deidentified.txt');
+    expect(outA.outputName).toBe(`${outA.audit.fileId}.deidentified.txt`);
+    expect(outA.outputName).not.toContain('interview');
     for (const name of ['Helen', 'Carter', 'Okafor', 'Rahman', 'Patel', 'Tom']) {
       expect(textA + textB).not.toContain(name);
     }

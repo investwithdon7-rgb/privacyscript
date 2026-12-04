@@ -26,22 +26,23 @@ describe('compliance / DPIA report', () => {
   });
 });
 
-describe('compliance report filename', () => {
-  it('shows a fingerprint, never the filename (it often carries the patient name)', async () => {
-    const { filenameFingerprint } = await import('@/engine/output');
+describe('compliance report file ID', () => {
+  it('shows a random ID made for the run, never the filename or a hash of it', async () => {
     const name = 'Mueller_Anna_Entlassbrief';
-    const fp = await filenameFingerprint(name);
-    expect(fp).toMatch(/^sha256:[0-9a-f]{12}$/);
-    expect(await filenameFingerprint(name)).toBe(fp);
+    const a1 = audit([], 2);
+    const a2 = audit([], 2);
+    expect(a1.fileId).toMatch(/^ps-[0-9a-f]{12}$/);
+    expect(a1.fileId).not.toBe(a2.fileId);
     // The PDF's text is compressed: read it back the way a viewer would.
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const bytes = await generateComplianceReportPdf(audit([], 2), 0, name);
+    const bytes = await generateComplianceReportPdf(a1, 0, name);
     const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes) }).promise;
     let text = '';
     for (let i = 1; i <= doc.numPages; i++) {
       text += (await (await doc.getPage(i)).getTextContent()).items.map((it) => ('str' in it ? it.str : '')).join(' ');
     }
-    expect(text).toContain(fp);
+    expect(text).toContain(a1.fileId);
     expect(text).not.toContain('Mueller');
+    expect(text).not.toContain('sha256');
   });
 });

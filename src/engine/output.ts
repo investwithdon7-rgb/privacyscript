@@ -4,6 +4,8 @@ import type { Span } from '@/engine/detect';
 import rareCatalogue from '@/lib/rare-icd10.json';
 
 export interface AuditLog {
+  /** Random ID for this run's files (not derived from the filename, which can carry a name). */
+  fileId: string;
   engine: string;
   engineVersion: string;
   timestamp: string;
@@ -50,8 +52,15 @@ interface BuildAuditLogInput {
  * Build the audit log JSON for a session. Contains no original identifier
  * values — only labels, counts, and risk metadata. Safe to share.
  */
+/** A random ID for one run, e.g. "ps-3f7a91b2c4d0" (not derived from anything). */
+export function newFileId(): string {
+  const b = crypto.getRandomValues(new Uint8Array(6));
+  return 'ps-' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 export function buildAuditLog(input: BuildAuditLogInput): AuditLog {
   return {
+    fileId: newFileId(),
     engine: ENGINE_NAME,
     engineVersion: ENGINE_VERSION,
     timestamp: new Date().toISOString(),
@@ -131,13 +140,6 @@ export function pdfSafe(text: string): string {
       return '?';
     })
     .join('');
-}
-
-/** "sha256:3f7a91b2c4d0" — SHA-256 of the filename, first 12 hex digits. */
-export async function filenameFingerprint(filename: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(filename));
-  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-  return `sha256:${hex.slice(0, 12)}`;
 }
 
 export async function generateComplianceReportPdf(
@@ -255,9 +257,11 @@ export async function generateComplianceReportPdf(
 
   // ── Processing metadata ────────────────────────────────────────────────
   section('1. Processing Metadata');
-  // Filenames often carry the patient's name ("Mueller_Anna_Entlassbrief"):
-  // the report shows a short fingerprint, which still matches the file.
-  row('Record (filename hashed)', await filenameFingerprint(filename));
+  // Filenames often carry the patient's name ("Mueller_Anna_Entlassbrief"),
+  // and a hash of a guessable name can be matched: the report shows a random
+  // ID made for this run instead. The downloaded files carry the same ID.
+  void filename;
+  row('File ID (random, this run)', audit.fileId);
   row('Input format', audit.inputFormat);
   row('Input size (bytes)', audit.inputSize.toLocaleString());
   row('Output size (bytes)', audit.outputSize.toLocaleString());

@@ -449,6 +449,24 @@ export default function BatchPage() {
                   </div>
                 )}
 
+                {state.finalised.length > 0 && (
+                  <div className="rounded-xl p-4 mb-4 text-sm" style={{ border: '1px solid var(--color-border, #334155)' }}>
+                    <div className="font-semibold mb-1">Which file is which</div>
+                    <p className="text-[color:var(--color-muted)] mb-2">
+                      Files in the ZIP are named with a random ID, because original filenames often contain a
+                      name. This list is only shown here and is not in the ZIP: note it down if you need it.
+                    </p>
+                    <ul className="mono">
+                      {state.finalised.map((f) => (
+                        <li key={f.audit.fileId}>
+                          {f.audit.fileId} ← {f.name}
+                          {f.heldBack ? ' (held back)' : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between flex-wrap gap-4 mt-2">
                   <button onClick={() => { reset(); setFiles([]); }} className="btn-secondary">
                     New batch

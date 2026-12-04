@@ -40,7 +40,9 @@ export function DownloadPanel({ mode }: { mode: Mode }) {
 
   if ((!s.deidentifiedOutput && !s.deidentifiedBytes) || !s.audit) return null;
 
-  const baseName = (s.filename ?? 'record').replace(/\.[^.]+$/, '');
+  // Files are named with the run's random ID, not the original filename
+  // (which often carries the patient's name).
+  const baseName = s.audit?.fileId ?? 'privacyscript';
   const isDocx = s.format === 'DOCX';
   // Transcripts keep their caption format (.vtt / .srt) so players still load them.
   const sourceExt = (s.filename ?? '').split('.').pop()?.toLowerCase() ?? '';

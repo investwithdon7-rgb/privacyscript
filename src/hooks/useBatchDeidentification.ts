@@ -202,7 +202,7 @@ export function useBatchDeidentification() {
     }
     // Audits for every processed file, including held-back ones (they say why).
     for (const f of state.finalised) {
-      zip.folder('audits')!.file(`${f.name}.audit.json`, JSON.stringify(f.audit, null, 2));
+      zip.folder('audits')!.file(`${f.audit.fileId}.audit.json`, JSON.stringify(f.audit, null, 2));
     }
     zip.file(
       'batch-summary.json',
@@ -214,11 +214,12 @@ export function useBatchDeidentification() {
           mode: state.mode,
           complianceProfile: state.profileId,
           replacementStyle: state.readable ? 'readable labels' : 'codes',
-          released: released.map((f) => f.name),
-          heldBack: state.finalised.filter((f) => f.heldBack).map((f) => ({ file: f.name, reason: f.heldBack })),
+          // Random file IDs only: original filenames often carry a name.
+          released: released.map((f) => f.audit.fileId),
+          heldBack: state.finalised.filter((f) => f.heldBack).map((f) => ({ file: f.audit.fileId, reason: f.heldBack })),
           notProcessed: state.items
             .filter((i) => i.status === 'skipped' || i.status === 'error')
-            .map((i) => ({ file: i.filename, reason: i.message })),
+            .map((i, n) => ({ file: `not-processed-${n + 1}`, reason: i.message })),
           // Labels only — never original values.
           note: 'No original identifiers are stored in this archive. The re-identification key, if any, is a separate encrypted file.',
         },
