@@ -69,3 +69,26 @@ describe('restoring transcript speakers', () => {
     expect(out.text).toBe('[Henrike Köhler] 10:00:05\nJa.\n\n  [Henrike Köhler] 10:00:09\nVielen Dank, Frau Henrike Köhler.');
   });
 });
+
+describe('collision-safe codes', () => {
+  it('gives a longer code when 8 characters already name another value, and never shares a code', async () => {
+    const { uniqueCode } = await import('@/engine/crypto');
+    const reg = new Map<string, string>();
+    const hexA = 'deadbeef' + '0'.repeat(56);
+    const hexB = 'deadbeef' + '1'.repeat(56); // same first 8: a forced collision
+    const a = uniqueCode(reg, 'NAME', 'Anna Zqxwarden', hexA);
+    const b = uniqueCode(reg, 'NAME', 'Bert Zqxwarden', hexB);
+    expect(a).toBe('[NAME-DEADBEEF]');
+    expect(b).toBe('[NAME-DEADBEEF11111111]');
+    expect(uniqueCode(reg, 'NAME', 'Anna Zqxwarden', hexA)).toBe(a); // stable
+    expect(uniqueCode(reg, 'NAME', 'Bert Zqxwarden', hexB)).toBe(b);
+  });
+
+  it('keeps codes unique across many values in one session', async () => {
+    const { generateSessionSecret, generatePseudonym } = await import('@/engine/crypto');
+    const secret = await generateSessionSecret();
+    const codes = new Set<string>();
+    for (let i = 0; i < 3000; i++) codes.add(await generatePseudonym(secret, 'NAME', `Person ${i}`));
+    expect(codes.size).toBe(3000);
+  });
+});

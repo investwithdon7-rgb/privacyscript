@@ -44,7 +44,37 @@ export async function generatePseudonym(
   const hex = Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-  return `[${label.toUpperCase()}-${hex.slice(0, 8).toUpperCase()}]`;
+  return uniqueCode(issuedCodes(secret), label, token, hex);
+}
+
+/** Codes already given out with this session secret: code → "label:token". */
+const issued = new WeakMap<SessionSecret, Map<string, string>>();
+function issuedCodes(secret: SessionSecret): Map<string, string> {
+  let m = issued.get(secret);
+  if (!m) issued.set(secret, (m = new Map()));
+  return m;
+}
+
+/**
+ * The display code for (label, token): 8 hex characters of its HMAC, or more
+ * if those 8 already name a different value in this session (32-bit codes
+ * collide with ~1% chance among 10,000 values). Two different values never
+ * share a code, so the key file can always reverse it; a value keeps the
+ * code it was first given.
+ */
+export function uniqueCode(registry: Map<string, string>, label: string, token: string, hex: string): string {
+  const owner = `${label}:${token}`;
+  for (const len of [8, 16, 32, 64]) {
+    const code = `[${label.toUpperCase()}-${hex.slice(0, len).toUpperCase()}]`;
+    const holder = registry.get(code);
+    if (holder === undefined) {
+      registry.set(code, owner);
+      return code;
+    }
+    if (holder === owner) return code;
+  }
+  // Full 256-bit HMACs of two different values never match.
+  throw new Error('Pseudonym collision could not be resolved.');
 }
 
 /**

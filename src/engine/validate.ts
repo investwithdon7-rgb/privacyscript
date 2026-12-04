@@ -97,7 +97,7 @@ export async function validate(
       const tokenRanges: Array<[number, number]> = [];
       // Also transcript labels: "[Person 2]", "[Participant 1]", "[Interviewer]".
       const tokenRe =
-        /\[(?:[A-Z_]+(?:-[A-F0-9]{6,16})?|(?:Person|Organisation|Address|Email|Phone number|Link|Participant|Interviewer)(?: \d+)?|identifying detail removed)\]/g;
+        /\[(?:[A-Z_]+(?:-[A-F0-9]{6,64})?|(?:Person|Organisation|Address|Email|Phone number|Link|Participant|Interviewer)(?: \d+)?|identifying detail removed)\]/g;
       let tm: RegExpExecArray | null;
       while ((tm = tokenRe.exec(deidentifiedText))) {
         tokenRanges.push([tm.index, tm.index + tm[0].length]);
@@ -131,7 +131,7 @@ export async function validate(
   };
 }
 
-const OWN_TOKEN_RE = /^\[[A-Z_]+(?:-[A-F0-9]{6,16})?\]$/;
+const OWN_TOKEN_RE = /^\[[A-Z_]+(?:-[A-F0-9]{6,64})?\]$/;
 const GENERALISED_RE = /^(?:90\+|\d{4}|\[(?:NAME|DATE|EMAIL|PHONE|URL|IP|MRN|ADDRESS|POSTCODE|NHS-REDACTED|NATIONAL-ID|INSURANCE-ID|ACCOUNT|LICENSE|VIN|DEVICE|BIOMETRIC|INSTITUTION|OCCUPATION|ETHNICITY|REF-ID)\])$/;
 
 function isOwnToken(text: string): boolean {

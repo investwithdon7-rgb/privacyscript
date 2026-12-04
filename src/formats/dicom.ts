@@ -930,8 +930,8 @@ function fitToVr(value: string, vr: string): string {
   const max = MAX_LEN[vr];
   if (!max || value.length <= max) return value;
   // "[REFERENCE_ID-AB12CD34]" is too long for a 16-char SH: keep the code.
-  const code = value.match(/^\[[A-Z_]+-([0-9A-F]{8})\]$/);
-  if (code) return code[1];
+  const code = value.match(/^\[[A-Z_]+-([0-9A-F]{8,64})\]$/);
+  if (code) return code[1].slice(0, max);
   return value.slice(0, max);
 }
 
