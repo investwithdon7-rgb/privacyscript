@@ -151,9 +151,9 @@ export default function OutputPage() {
                   contributing to public research datasets.
                 </p>
                 <p>
-                  Validation passed and k-anonymity is at or above the threshold. Still, treat the
-                  output with care if you combine it with external context that could re-identify
-                  individuals.
+                  {s.risk?.kAnonymity === null
+                    ? 'Validation passed and a reviewer assessed the cleaned file for the stated recipients. This supports, but does not by itself establish, anonymity under GDPR: the data controller remains responsible. Treat the output with care if it is combined with outside information.'
+                    : 'Validation passed and k-anonymity is at or above the threshold. Still, treat the output with care if you combine it with external context that could re-identify individuals.'}
                 </p>
               </>
             )}
