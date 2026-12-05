@@ -103,6 +103,9 @@ export async function prepareModelFile(
   }
 
   const blob = new Blob(chunks, { type: 'application/octet-stream' });
+  // The Blob holds its own copy: let the parts go before the model is loaded
+  // (single-threaded browsers hold the whole model again while loading it).
+  chunks.length = 0;
   if (blob.size !== manifest.size) throw new Error('The name-detection model is incomplete. Try again.');
   let where: 'browser-cache' | 'memory' = 'memory';
   if (modelCache) {

@@ -622,11 +622,13 @@ function getNerWorker(): Worker | null {
         else p.reject(new Error(m.message));
       }
     };
-    nerWorker.onerror = () => {
-      // The worker itself failed (e.g. blocked script). Use in-page next time.
+    nerWorker.onerror = (ev: ErrorEvent) => {
+      console.error('Name-detection worker stopped:', ev?.message ?? 'unknown error');
+      // The worker died (out of memory, a crash). Start a fresh one next time
+      // (runOneModel retries once); the model reloads from the browser cache.
       nerWorker?.terminate();
-      nerWorker = null;
-      failAllPending(new Error('Background name detection stopped. Please try again.'));
+      nerWorker = undefined;
+      failAllPending(new WorkerDiedError());
     };
   } catch {
     nerWorker = null;
@@ -674,7 +676,28 @@ export function dropCoveredSpans(spans: Span[]): Span[] {
   );
 }
 
+class WorkerDiedError extends Error {
+  constructor() {
+    super('Background name detection stopped. Please try again.');
+  }
+}
+
 async function runOneModel(
+  input: string,
+  model: NerModelKey,
+  onProgress?: (done: number, total: number) => void,
+  retried = false
+): Promise<Span[]> {
+  try {
+    return await runOneModelOnce(input, model, onProgress);
+  } catch (e) {
+    // A crashed worker is replaced and the run retried once.
+    if (e instanceof WorkerDiedError && !retried) return runOneModel(input, model, onProgress, true);
+    throw e;
+  }
+}
+
+async function runOneModelOnce(
   input: string,
   model: NerModelKey,
   onProgress?: (done: number, total: number) => void
