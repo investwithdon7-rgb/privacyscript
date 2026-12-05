@@ -218,6 +218,8 @@ export interface ScannedPixelMask {
   dpi: number;
   replacement: string;
   original: string;
+  /** For words added by the final read-back: which check found them (type only). */
+  why?: string;
 }
 
 export function scannedMasks(
@@ -897,11 +899,28 @@ export async function readBackFinalPdf(
         if (stillReadable(r.m.original, normaliseForMatch(near.map((w) => w.text).join(' ')), r.m.replacement)) boxLeaks++;
       }
 
-      // 2 + 3. Outside the boxes.
-      const outside = words.filter((w) => !inBox(w.bbox));
+      // 2 + 3. Outside the boxes. Not counted as outside: words a box partly
+      // covers (OCR reads a clipped fragment of a neighbour), our own codes
+      // and labels, and fragments too short to identify anyone.
+      const overlapShare = (b: { x0: number; y0: number; x1: number; y1: number }) => {
+        const area = Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0));
+        let covered = 0;
+        for (const r of boxes) {
+          const w = Math.min(b.x1, r.x1) - Math.max(b.x0, r.x0);
+          const h = Math.min(b.y1, r.y1) - Math.max(b.y0, r.y0);
+          if (w > 0 && h > 0) covered += w * h;
+        }
+        return covered / area;
+      };
+      // Only our bracketed codes ("[NAME-3F7A91B2]", "[REMOVED]" or pieces of
+      // them), never plain capitals: an all-caps name must still be checked.
+      const ownToken = (t: string) => /\[REMOVED\]?|^REMOVED\]$|^\[[A-Z_]{3,}|^[A-Z_]{3,}-[0-9A-F]{4,}\]?/.test(t.trim());
+      const outside = words.filter(
+        (w) => !inBox(w.bbox) && overlapShare(w.bbox) < 0.3 && !ownToken(w.text) && normaliseForMatch(w.text).length >= 2
+      );
       const flag = (ws: typeof outside, why: string) => {
         for (const w of ws) {
-          residual.push({ pageIndex: n - 1, box: padBox(w.bbox), dpi: sc * 72, replacement: '[REMOVED]', original: w.text });
+          residual.push({ pageIndex: n - 1, box: padBox(w.bbox), dpi: sc * 72, replacement: '[REMOVED]', original: w.text, why });
         }
         return why;
       };

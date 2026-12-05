@@ -1308,9 +1308,12 @@ async function safePdfOutput(
         );
       }
       if (read.residual.length > 0) {
-        if (attempt >= 1) {
+        // Up to two rebuilds (boxes added on a pass can change how OCR reads
+        // their neighbours); still finding words after that blocks the file.
+        if (attempt >= 2) {
+          const why = [...new Set(read.residual.map((r) => r.why).filter(Boolean))].join(', ');
           throw new Error(
-            `After a second pass, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages. No PDF was made. Mark them on the review screen and try again.`
+            `After three passes, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages${why ? ` (found by: ${why})` : ''}. No PDF was made. Mark them on the review screen and try again.`
           );
         }
         autoBoxed += read.residual.length;
