@@ -268,3 +268,20 @@ describe('compressed page pictures', () => {
     expect(ops.fnArray).toContain(pdfjs.OPS.paintImageXObject);
   });
 });
+
+describe('text layer for partly removed OCR words', () => {
+  it('drops the whole word, as its box hides the whole word in the picture', async () => {
+    const { scannedTextRuns } = await import('@/formats/pdf-safe');
+    const bb = { x0: 0, y0: 0, x1: 10, y1: 10 };
+    const text = 'DNI 12345678Z ok';
+    const ingest = {
+      pages: [{ pageIndex: 0, text, words: [{ text: 'DNI', bbox: bb, confidence: 90 }, { text: '12345678Z', bbox: bb, confidence: 90 }, { text: 'ok', bbox: bb, confidence: 90 }], width: 1, height: 1, ocrDpi: 200, confidence: 90 }],
+      fullText: text + '\n\n',
+      globalMap: Array.from({ length: text.length + 2 }, (_, k) => ({ pageIndex: 0, offsetInPage: k })),
+      originalBytes: new ArrayBuffer(0),
+    };
+    // A detection that covers only part of the OCR word "12345678Z".
+    const runs = scannedTextRuns(ingest as never, [{ start: 4, end: 9, replacement: '[X-1]' }]);
+    expect(runs.map((r) => r.text)).toEqual(['DNI', '[X-1]', 'ok']);
+  });
+});

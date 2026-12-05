@@ -522,11 +522,14 @@ export async function verifyFinalPdf(
     if (found) problems.push(`${found} removed detail${found === 1 ? ' is' : 's are'} still in the PDF's text.`);
     if (expect.textLayer && expect.findIdentifiers) {
       const repl = (expect.replacements ?? []).map(normaliseForMatch).filter(Boolean);
-      const stray = expect.findIdentifiers(text).filter((h) => {
+      const strayHits = expect.findIdentifiers(text).filter((h) => {
         const n = normaliseForMatch(text.slice(h.start, h.end));
         return n.length >= 3 && !repl.some((r) => r.includes(n) || n.includes(r));
-      }).length;
-      if (stray) problems.push(`${stray} possible identifier${stray === 1 ? ' is' : 's are'} in the PDF's text layer.`);
+      });
+      const stray = strayHits.length;
+      // Types only (never the values), e.g. "PHONE, DATE".
+      const kinds = [...new Set(strayHits.map((h) => (h as { label?: string }).label).filter(Boolean))].join(', ');
+      if (stray) problems.push(`${stray} possible identifier${stray === 1 ? ' is' : 's are'} in the PDF's text layer${kinds ? ` (${kinds})` : ''}.`);
     }
   } catch {
     problems.push('The text of the cleaned PDF could not be read back for checking.');
@@ -990,17 +993,30 @@ function pageStarts(globalMap: Array<{ pageIndex: number; offsetInPage: number }
  * nothing (inside a removed detail), or the whole replacement (at the first
  * character of a removed detail).
  */
-function cleanedChars(length: number, targets: TextTarget[]): (g: number, ch: string) => string {
+function cleanedChars(length: number, targets: TextTarget[]) {
   const cover = new Int32Array(length).fill(-1);
   targets.forEach((t, i) => cover.fill(i, Math.max(0, t.start), Math.min(length, t.end)));
   const written = new Set<number>();
-  return (g, ch) => {
+  const clean = (g: number, ch: string) => {
     const i = cover[g];
     if (i < 0) return ch;
     if (written.has(i)) return '';
     written.add(i);
     return targets[i].replacement || '';
   };
+  /** An OCR word with any removed character: its box hides the whole word, so
+   *  the text layer drops the whole word too (keeping only replacements). */
+  const word = (from: number, to: number, ch: (g: number) => string) => {
+    let any = false;
+    for (let g = from; g < to; g++) if (cover[g] >= 0) any = true;
+    let out = '';
+    for (let g = from; g < to; g++) {
+      const c = clean(g, ch(g));
+      if (!any || cover[g] >= 0) out += c;
+    }
+    return out;
+  };
+  return Object.assign(clean, { word });
 }
 
 /** OCR words with their character range in the page text (same walk as wordBoxesForRange). */
@@ -1028,14 +1044,12 @@ export function typedTextRuns(ingest: PdfIngest, targets: TextTarget[]): TextRun
     if (base === undefined) continue;
     const itemText = page.items.map(() => '');
     const pic = page.pictures;
-    const picOut: string[] = pic ? new Array(pic.page.text.length).fill('') : [];
     for (let k = 0; k < page.text.length; k++) {
       const cm = page.charMap[k];
-      if (!cm) continue;
+      // Picture text (itemIdx -1) is handled per OCR word below.
+      if (!cm || cm.itemIdx < 0) continue;
       const out = clean(base + k, page.text[k]);
-      if (cm.itemIdx >= 0) {
-        if (cm.offsetInItem < page.items[cm.itemIdx].str.length || out !== page.text[k]) itemText[cm.itemIdx] += out;
-      } else if (cm.offsetInItem >= 0 && pic) picOut[cm.offsetInItem] = out;
+      if (cm.offsetInItem < page.items[cm.itemIdx].str.length || out !== page.text[k]) itemText[cm.itemIdx] += out;
     }
     page.items.forEach((item, i) => {
       const text = itemText[i].replace(/\s+/g, ' ').trim();
@@ -1043,8 +1057,9 @@ export function typedTextRuns(ingest: PdfIngest, targets: TextTarget[]): TextRun
       if (quad) runs.push({ pageIndex: page.pageIndex, quad, text });
     });
     if (pic) {
+      const picBase = base + pic.offset;
       for (const r of wordRanges(pic.page)) {
-        const text = picOut.slice(r.s, r.e).join('').trim();
+        const text = clean.word(picBase + r.s, picBase + r.e, (g) => pic.page.text[g - picBase]).trim();
         if (text) runs.push({ pageIndex: page.pageIndex, box: r.bbox, dpi: pic.page.ocrDpi, text });
       }
     }
@@ -1061,9 +1076,7 @@ export function scannedTextRuns(ingest: ScannedPdfIngest, targets: TextTarget[])
     const base = starts.get(page.pageIndex);
     if (base === undefined) continue;
     for (const r of wordRanges(page)) {
-      let text = '';
-      for (let k = r.s; k < r.e; k++) text += clean(base + k, page.text[k]);
-      text = text.trim();
+      const text = clean.word(base + r.s, base + r.e, (g) => page.text[g - base]).trim();
       if (text) runs.push({ pageIndex: page.pageIndex, box: r.bbox, dpi: page.ocrDpi, text });
     }
   }

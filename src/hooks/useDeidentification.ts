@@ -1293,19 +1293,8 @@ async function safePdfOutput(
     // Read every finished page back. Anything found outside the boxes is
     // boxed and the file rebuilt once; a second finding blocks the file.
     for (let attempt = 0; ; attempt++) {
-      // Removed details that occur nowhere in the cleaned text: none may be in
-      // the PDF's text. (A word removed in one place and deliberately kept in
-      // another is the detection's decision, not a leak of the PDF.)
-      const cleanNorm = normaliseForMatch(cleanedText);
-      const originals = [...new Set(masks.map((m) => m.original))].filter((o) => !cleanNorm.includes(normaliseForMatch(o)));
-      const structure = await verifyFinalPdf(made.bytes, {
-        pageCount: made.pageCount,
-        originals,
-        textLayer: runs.length > 0,
-        replacements,
-        findIdentifiers: findRules,
-      });
-      if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
+      // 1. Read every finished page back. Misses found there are covered (and
+      //    scrubbed from the text layer) and the file rebuilt, once.
       const read = await readBackFinalPdf(made.bytes, all, made.viewports, recogniseCanvas, {
         allowed,
         keptText: cleanedText,
@@ -1318,16 +1307,33 @@ async function safePdfOutput(
           `${read.boxLeaks} removed detail${read.boxLeaks === 1 ? ' can' : 's can'} still be read on the cleaned page. No PDF was made.`
         );
       }
-      if (read.residual.length === 0) break;
-      if (attempt >= 1) {
-        throw new Error(
-          `After a second pass, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages. No PDF was made. Mark them on the review screen and try again.`
-        );
+      if (read.residual.length > 0) {
+        if (attempt >= 1) {
+          throw new Error(
+            `After a second pass, ${read.residual.length} word${read.residual.length === 1 ? '' : 's'} that may identify someone could still be read on the cleaned pages. No PDF was made. Mark them on the review screen and try again.`
+          );
+        }
+        autoBoxed += read.residual.length;
+        all = [...all, ...read.residual];
+        runs = scrubRuns(runs, read.residual, made.viewports);
+        made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+        continue;
       }
-      autoBoxed += read.residual.length;
-      all = [...all, ...read.residual];
-      runs = scrubRuns(runs, read.residual, made.viewports);
-      made = await renderSafePdf(originalBytes, all, { ...opts, textRuns: runs, onProgress: progress, signal });
+      // 2. Then the file itself: structure, and a text layer holding no
+      //    removed detail and nothing the rules flag. Anything left blocks.
+      //    (A word removed in one place and deliberately kept elsewhere is the
+      //    detection's decision, not a leak of the PDF.)
+      const cleanNorm = normaliseForMatch(cleanedText);
+      const originals = [...new Set(masks.map((m) => m.original))].filter((o) => !cleanNorm.includes(normaliseForMatch(o)));
+      const structure = await verifyFinalPdf(made.bytes, {
+        pageCount: made.pageCount,
+        originals,
+        textLayer: runs.length > 0,
+        replacements,
+        findIdentifiers: findRules,
+      });
+      if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
+      break;
     }
     const notes = [
       'PDF rebuilt from page pictures: nothing was copied from the original file. Its selectable text layer was written only from the cleaned text (characters the standard PDF font cannot show become "?").',
