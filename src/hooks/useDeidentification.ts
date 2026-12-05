@@ -192,26 +192,30 @@ export async function ingestAndDetect(file: File): Promise<void> {
 
         if (typedResult.pages.length > 0 && avgPerPage < 60 && maxPerPage < 120) {
           // Treat as scanned.
-          const { ingestScannedPdf } = await import('@/formats/pdf-scanned');
           const onProg = (p: ScanProgress) => {
             updateSession({
               scanProgress: p,
             });
           };
-          const { result: scanned } = await ingestScannedPdf(
-            sourceBytes,
-            onProg
-          );
+          const { result: scanned } = await scanWithLanguage(sourceBytes, onProg);
           parsedOriginal = scanned;
+        updateSession({
+          pictureReviewPages: scanned.pages.filter((pg) => pg.confidence < 60).map((pg) => pg.pageIndex + 1),
+          pictureReviewAck: false,
+        });
           text = scanned.fullText;
           effectiveFormat = 'PDF_SCANNED';
         } else {
           // Pictures, stamps and shapes on typed pages: read them with OCR so
           // their words go through detection and review like the text layer.
           const { readPdfPictures } = await import('@/formats/pdf-pictures');
-          const { recogniseCanvas } = await import('@/formats/pdf-scanned');
+          const { recogniseCanvas, setOcrLanguages } = await import('@/formats/pdf-scanned');
+          const { planOcrLanguages } = await import('@/engine/ocr-languages');
+          const plan = planOcrLanguages(getSession().ocrChoice, typedResult.fullText);
+          setOcrLanguages(plan.codes);
+          updateSession({ ocrPlan: plan });
           const { withPictureText } = await import('@/formats/pdf-typed');
-          const { read } = await readPdfPictures(typedResult, recogniseCanvas, {
+          const { read, uncertainPages } = await readPdfPictures(typedResult, recogniseCanvas, {
             signal: newPdfSignal(),
             onProgress: (p) =>
               updateSession({
@@ -224,6 +228,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
               }),
           });
           updateSession({ scanProgress: null });
+          updateSession({ pictureReviewPages: uncertainPages, pictureReviewAck: false });
           const withPictures = withPictureText(typedResult, read);
           parsedOriginal = withPictures;
           text = withPictures.fullText;
@@ -260,12 +265,15 @@ export async function ingestAndDetect(file: File): Promise<void> {
         // Direct route — user uploaded a known scanned PDF or the typed path
         // detected one and re-routed (handled above).
         sourceBytes = await file.arrayBuffer();
-        const { ingestScannedPdf } = await import('@/formats/pdf-scanned');
         const onProg = (p: ScanProgress) => {
           updateSession({ scanProgress: p });
         };
-        const { result: scanned } = await ingestScannedPdf(sourceBytes, onProg);
+        const { result: scanned } = await scanWithLanguage(sourceBytes, onProg);
         parsedOriginal = scanned;
+        updateSession({
+          pictureReviewPages: scanned.pages.filter((pg) => pg.confidence < 60).map((pg) => pg.pageIndex + 1),
+          pictureReviewAck: false,
+        });
         text = scanned.fullText;
         break;
       }
@@ -953,6 +961,9 @@ export async function finalise(): Promise<void> {
     }
     if (dicomOut) tabularNotes.push(...dicomOut.notes);
     if (outputNotes) tabularNotes.push(...outputNotes);
+    if (s.ocrPlan && (s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED')) {
+      tabularNotes.push(`Text in scans and pictures read with OCR language data: ${s.ocrPlan.codes} (${s.ocrPlan.how}).`);
+    }
     if (s.origin?.languageName) {
       tabularNotes.push(
         `Language detected: ${s.origin.languageName}.${s.origin.confident ? ` Likely origin: ${s.origin.countryName} (${s.origin.reasons.join(', ')}).` : ''} Rules applied: ${COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_PSEUDO'].label}.`
@@ -1261,7 +1272,18 @@ async function safePdfOutput(
     });
   const signal = newPdfSignal();
   const { runRules } = await import('@/engine/detect');
-  const findIdentifiers = (text: string) => runRules(text).filter((sp) => sp.category !== 'QUASI');
+  // Rules, and the same name model used for detection, on each finished
+  // page's text outside the boxes: not only repeats of found values or
+  // rule-shaped numbers. Institutions are left out (the user may keep them).
+  const findRules = (text: string) => runRules(text).filter((sp) => sp.category !== 'QUASI');
+  const findIdentifiers = async (text: string) => {
+    const rules = findRules(text);
+    if (!text.trim()) return rules;
+    const named = await runClinicalNER(text).catch(() => {
+      throw new Error('The name-detection model could not check the finished pages. No PDF was made.');
+    });
+    return [...rules, ...named.filter((sp) => (sp.confidence ?? 1) >= 0.85 && sp.label !== 'INSTITUTION')];
+  };
   try {
     let all = masks;
     let runs = textRuns;
@@ -1281,7 +1303,7 @@ async function safePdfOutput(
         originals,
         textLayer: runs.length > 0,
         replacements,
-        findIdentifiers,
+        findIdentifiers: findRules,
       });
       if (!structure.passed) throw new Error(`No PDF was made: the final check failed. ${structure.problems.join(' ')}`);
       const read = await readBackFinalPdf(made.bytes, all, made.viewports, recogniseCanvas, {
@@ -1458,6 +1480,9 @@ export function releaseBlockReason(s = getSession()): string | null {
     return 'Parts of this file are in a script PrivacyScript cannot check, and they were not all removed.';
   }
   if (!s.validation.passed) return 'An original identifier was found in the cleaned file.';
+  if ((s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED') && s.pictureReviewPages.length > 0 && !s.pictureReviewAck) {
+    return `Some text on page${s.pictureReviewPages.length === 1 ? '' : 's'} ${s.pictureReviewPages.join(', ')} could not be read clearly (handwriting, a photo or a faint stamp). Look at ${s.pictureReviewPages.length === 1 ? 'it' : 'them'} on the review screen first.`;
+  }
   // Rules alone miss many names: never release a rules-only result as if the
   // full check had run. (Photos need no name model: every field is removed.)
   if (s.format !== 'IMAGE' && getNerStatus().error) {
@@ -1491,6 +1516,26 @@ function friendlyReadError(err: Error): string {
   }
   if (name === 'AbortError') return 'Cancelled. Nothing was made.';
   return msg;
+}
+
+/**
+ * Scan a PDF with OCR in the right language: the user's choice, or a
+ * recommendation from a quick English read of page 1. Only the needed
+ * language data (main language + English) is loaded.
+ */
+async function scanWithLanguage(bytes: ArrayBuffer, onProg: (p: ScanProgress) => void) {
+  const { ingestScannedPdf, sampleFirstPageText, setOcrLanguages } = await import('@/formats/pdf-scanned');
+  const { planOcrLanguages } = await import('@/engine/ocr-languages');
+  const choice = getSession().ocrChoice;
+  let sample = '';
+  if (choice === 'auto') {
+    onProg({ pagesDone: 0, pagesTotal: 0, message: 'Checking the language of the scan…' });
+    sample = await sampleFirstPageText(bytes).catch(() => '');
+  }
+  const plan = planOcrLanguages(choice, sample);
+  setOcrLanguages(plan.codes);
+  updateSession({ ocrPlan: plan });
+  return ingestScannedPdf(bytes, onProg, plan.codes);
 }
 
 /** One switch for the slow PDF work (reading pictures, building and checking the output). */

@@ -7,6 +7,7 @@ import { JourneySteps } from '@/components/JourneySteps';
 import { RiskBadge } from '@/components/RiskBadge';
 import { useSession } from '@/hooks/useSession';
 import { AnonymisationReview } from '@/components/AnonymisationReview';
+import { PdfPageCheck } from '@/components/PdfPageCheck';
 import { releaseBlockReason } from '@/hooks/useDeidentification';
 import { updateSession } from '@/state/session';
 import { COMPLIANCE_PROFILES } from '@/lib/constants';
@@ -191,6 +192,23 @@ export default function ReviewPage() {
         </div>
 
         {/* HIGH risk acknowledgment */}
+        {/* PDF pages with text OCR could not read clearly: a person looks first */}
+        {s.pictureReviewPages.length > 0 && s.deidentifiedBytes && (s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED') ? (
+          <PdfPageCheck
+            bytes={s.deidentifiedBytes}
+            pages={s.pictureReviewPages}
+            acknowledged={s.pictureReviewAck}
+            onAcknowledge={(v) => {
+              const note = `Unclear text on page(s) ${s.pictureReviewPages.join(', ')}: a person confirmed they checked those pages of the cleaned PDF.`;
+              const notes = (s.audit?.notes ?? []).filter((n) => !n.startsWith('Unclear text on page'));
+              updateSession({
+                pictureReviewAck: v,
+                audit: s.audit ? { ...s.audit, notes: v ? [...notes, note] : notes } : s.audit,
+              });
+            }}
+          />
+        ) : null}
+
         {/* Anonymising one record: remove high-risk details, then reviewer sign-off */}
         {singleAnon && (s.validation?.passed ?? false) && !s.error ? (
           s.risk.mustRemove.length > 0 ? (

@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { Brand } from '@/components/Brand';
 import { DropZone } from '@/components/DropZone';
 import { NerBanner } from '@/components/NerBanner';
+import { OcrLanguageSelect } from '@/components/OcrLanguageSelect';
 import { WordListPanel } from '@/components/WordListPanel';
 import { ComplianceModeSelector } from '@/components/ComplianceModeSelector';
 import type { Mode } from '@/lib/constants';
@@ -172,6 +173,7 @@ export default function LandingPage() {
             onFile={onFile}
           />
           <NerBanner />
+          <OcrLanguageSelect />
         </div>
           </>
         ) : null}

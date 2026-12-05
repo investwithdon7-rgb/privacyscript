@@ -124,3 +124,14 @@ describe('unreadable passages', () => {
     expect(unreadableRuns('Only Latin, with accents: Müller, Peña, Ørsted.')).toEqual([]);
   });
 });
+
+describe('OCR language plan', () => {
+  it('recommends from the text, loads only that language plus English, and follows the user', async () => {
+    const { planOcrLanguages } = await import('@/engine/ocr-languages');
+    const de = 'Die Patientin wurde mit Diabetes aufgenommen und ist nicht mehr in der Klinik, aber sie hat noch eine Kontrolle.';
+    expect(planOcrLanguages('auto', de)).toMatchObject({ codes: 'deu+eng', how: 'automatic' });
+    expect(planOcrLanguages('auto', 'ok')).toMatchObject({ codes: 'eng' });
+    expect(planOcrLanguages('pt', de)).toMatchObject({ codes: 'por+eng', how: 'chosen by the user' });
+    expect(planOcrLanguages('en', de).codes).toBe('eng');
+  });
+});

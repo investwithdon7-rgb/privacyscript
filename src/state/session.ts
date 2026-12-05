@@ -36,6 +36,13 @@ export interface SessionState {
   originalSize: number;
   detection: DetectionResult | null;
   quasiToRedact: Set<string>;
+  /** OCR language for scans and pictures: 'auto' or a language the user chose. */
+  ocrChoice: import('@/engine/ocr-languages').OcrChoice;
+  /** The OCR languages actually used for this file (audit log). */
+  ocrPlan: import('@/engine/ocr-languages').OcrLanguagePlan | null;
+  /** PDF pages with text OCR could not read clearly (1-based): a person must look. */
+  pictureReviewPages: number[];
+  pictureReviewAck: boolean;
   /** Reviewer sign-off for anonymising one document (anon-review.ts). */
   anonReview: import('@/engine/anon-review').AnonReviewRecord | null;
   /**
@@ -112,6 +119,10 @@ const INITIAL: SessionState = {
   detection: null,
   quasiToRedact: new Set(),
   anonReview: null,
+  ocrChoice: 'auto',
+  ocrPlan: null,
+  pictureReviewPages: [],
+  pictureReviewAck: false,
   uncertainSpanDecisions: {},
   userAddedSpans: [],
   userDismissedSpanKeys: new Set(),
@@ -162,6 +173,7 @@ export function updateSession(patch: Partial<SessionState>): void {
 export function resetSession(): void {
   state = {
     ...INITIAL,
+    ocrChoice: state.ocrChoice, // a preference, not data
     quasiToRedact: new Set(),
     uncertainSpanDecisions: {},
     userAddedSpans: [],

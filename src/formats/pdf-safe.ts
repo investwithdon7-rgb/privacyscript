@@ -806,7 +806,10 @@ export async function readBackFinalPdf(
     allowed?: string[];
     /** The cleaned document text: words in it are meant to stay. */
     keptText?: string;
-    findIdentifiers?: (text: string) => Array<{ start: number; end: number; label: string }>;
+    /** Rules and the name model, run on each page's text outside the boxes. */
+    findIdentifiers?: (
+      text: string
+    ) => Promise<Array<{ start: number; end: number; label: string }>> | Array<{ start: number; end: number; label: string }>;
     onProgress?: (p: SafePdfProgress) => void;
     signal?: AbortSignal;
   } = {}
@@ -901,7 +904,7 @@ export async function readBackFinalPdf(
           at.push(text.length);
           text += w.text + ' ';
         }
-        for (const hit of opts.findIdentifiers(text)) {
+        for (const hit of await opts.findIdentifiers(text)) {
           const hitText = normaliseForMatch(text.slice(hit.start, hit.end));
           if (hitText.length < 3 || allowed.has(hitText)) continue;
           const ws = outside.filter((w, i) => at[i] < hit.end && at[i] + w.text.length > hit.start);

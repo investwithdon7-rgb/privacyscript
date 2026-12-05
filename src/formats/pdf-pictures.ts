@@ -33,13 +33,16 @@ export async function readPdfPictures(
   ingest: PdfIngest,
   recognise: (c: HTMLCanvasElement) => Promise<ScannedPdfWord[]>,
   opts: { onProgress?: (p: PictureProgress) => void; signal?: AbortSignal } = {}
-): Promise<{ read: Map<number, ScannedPdfPage>; pagesWithPictures: number }> {
+): Promise<{ read: Map<number, ScannedPdfPage>; pagesWithPictures: number; uncertainPages: number[] }> {
   const pdfjs = await import('pdfjs-dist');
   const { asset } = await import('@/lib/assets');
   pdfjs.GlobalWorkerOptions.workerSrc = asset('/pdf.worker.min.mjs');
   const doc = await pdfjs.getDocument({ data: new Uint8Array(ingest.originalBytes.slice(0)) }).promise;
   const read = new Map<number, ScannedPdfPage>();
   let pagesWithPictures = 0;
+  // Pages whose pictures could not be read well (many low-confidence words:
+  // handwriting, photos, faint stamps): a person has to look at them.
+  const uncertainPages: number[] = [];
   try {
     for (let n = 1; n <= doc.numPages; n++) {
       if (opts.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
@@ -48,13 +51,14 @@ export async function readPdfPictures(
       const scale = cappedScale(page.getViewport({ scale: 1 }), PICTURE_DPI / 72);
       const found = await withRetry(() => readPage(page, scale, ingest, n, recognise), opts.signal);
       if (found.hadInk) pagesWithPictures++;
+      if (found.uncertain) uncertainPages.push(n);
       if (found.page) read.set(n - 1, found.page);
       page.cleanup();
     }
   } finally {
     await doc.destroy();
   }
-  return { read, pagesWithPictures };
+  return { read, pagesWithPictures, uncertainPages };
 }
 
 async function readPage(
@@ -63,7 +67,7 @@ async function readPage(
   ingest: PdfIngest,
   n: number,
   recognise: (c: HTMLCanvasElement) => Promise<ScannedPdfWord[]>
-): Promise<{ hadInk: boolean; page?: ScannedPdfPage }> {
+): Promise<{ hadInk: boolean; uncertain?: boolean; page?: ScannedPdfPage }> {
       const vp = page.getViewport({ scale });
       const canvas = document.createElement('canvas');
       canvas.width = Math.ceil(vp.width);
@@ -89,10 +93,16 @@ async function readPage(
 
       try {
         if (!hasInk(ctx, canvas.width, canvas.height)) return { hadInk: false };
-        const words = (await recognise(canvas)).filter((w) => w.confidence >= 40 && /[\p{L}\p{N}]/u.test(w.text));
-        if (!words.length) return { hadInk: true };
+        const all = (await recognise(canvas)).filter((w) => /[\p{L}\p{N}]/u.test(w.text));
+        const words = all.filter((w) => w.confidence >= 40);
+        // Lines and shapes give no words at all (fine). Garbled, barely
+        // readable words mean text that could not be checked properly.
+        const weak = all.filter((w) => w.confidence < 60).length;
+        const uncertain = weak >= 3 && weak / all.length > 1 / 3;
+        if (!words.length) return { hadInk: true, uncertain };
         return {
           hadInk: true,
+          uncertain,
           page: {
             pageIndex: n - 1,
             text: wordsToText(words),

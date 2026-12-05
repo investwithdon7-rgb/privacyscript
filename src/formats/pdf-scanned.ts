@@ -155,11 +155,20 @@ async function acquirePool(
  * OCR one image (a canvas) with the self-hosted Tesseract engine. Used for
  * text burned into DICOM pixels. One worker, kept for later images.
  */
+/** OCR languages for pictures, DICOM text and the final read-back (see ocr-languages.ts). */
+let currentLanguages = 'eng';
+export function setOcrLanguages(codes: string): void {
+  currentLanguages = codes || 'eng';
+}
+export function getOcrLanguages(): string {
+  return currentLanguages;
+}
+
 export async function recogniseCanvas(
   canvas: HTMLCanvasElement
 ): Promise<Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>> {
   const abs = (p: string) => new URL(asset(p), window.location.origin).href;
-  const get = () => acquirePool('eng', 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
+  const get = () => acquirePool(currentLanguages, 1, abs('/tesseract/worker.min.js'), abs('/tesseract/'), abs('/tesseract/lang'));
   let pool = await get();
   let ocr;
   try {
@@ -398,3 +407,34 @@ async function renderAndRecognise(
 }
 
 // Output: see pdf-safe.ts (a new PDF from painted page pictures).
+
+/**
+ * A quick English read of the first page of a scan (150 dpi), used only to
+ * recommend the OCR language before the full read (ocr-languages.ts).
+ */
+export async function sampleFirstPageText(bytes: ArrayBuffer): Promise<string> {
+  const pdfjs = await import('pdfjs-dist');
+  pdfjs.GlobalWorkerOptions.workerSrc = asset('/pdf.worker.min.mjs');
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(bytes.slice(0)) }).promise;
+  try {
+    const page = await doc.getPage(1);
+    const vp = page.getViewport({ scale: 150 / 72 });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(vp.width);
+    canvas.height = Math.ceil(vp.height);
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const before = getOcrLanguages();
+    setOcrLanguages('eng');
+    try {
+      return (await recogniseCanvas(canvas)).map((w) => w.text).join(' ');
+    } finally {
+      setOcrLanguages(before);
+      canvas.width = 0;
+    }
+  } finally {
+    await doc.destroy();
+  }
+}
