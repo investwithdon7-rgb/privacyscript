@@ -274,6 +274,12 @@ export default function ReviewPage() {
           </div>
         ) : null}
 
+        {s.stageIndex >= 6 && blockReason && !s.error ? (
+          <p className="mt-6 text-sm" role="status" style={{ color: 'var(--color-warning)' }} data-testid="block-reason">
+            Can&apos;t continue yet: {blockReason}
+          </p>
+        ) : null}
+
         <div className="mt-8 flex justify-between">
           <button onClick={() => router.push('/')} className="btn-secondary">
             Start over

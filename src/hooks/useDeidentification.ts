@@ -1521,6 +1521,9 @@ function friendlyReadError(err: Error): string {
     return 'This PDF is damaged or is not a real PDF, so it could not be read. Nothing was made. Try saving it again from the program that created it.';
   }
   if (name === 'AbortError') return 'Cancelled. Nothing was made.';
+  if (/importScripts|tesseract|traineddata|Worker/i.test(msg)) {
+    return 'The text-recognition engine could not start on this device (its files did not load). Nothing was made. Reload the page and try again; if it keeps happening, the browser may be blocking background workers.';
+  }
   return msg;
 }
 
