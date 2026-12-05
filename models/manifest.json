@@ -1,0 +1,59 @@
+{
+  "note": "Name models served from this site. Exact revisions and file hashes are pinned; scripts/prepare-models.js fetches them at build time and the browser verifies each part.",
+  "models": [
+    {
+      "id": "Xenova/distilbert-base-multilingual-cased-ner-hrl",
+      "revision": "c2a4dbf593c57f47004c5bc2d3770d311aee9c43",
+      "license": "AFL-3.0 (upstream Davlan/distilbert-base-multilingual-cased-ner-hrl)",
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "38847be4dc6699b1218a749ed69f888c2ccc7b4deba98e3c4a1cac8cb34d54c8"
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "bf1b59b7b11c95f194f51708d918eea378e09d05f84c0e1656dc5180e8117088"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "2d61ce6c7646881e0e7ef08e3b5dd655a19553ab85c41b1a3c27090a63ff6f49"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+        },
+        {
+          "path": "onnx/model_quantized.onnx",
+          "sha256": "24a0b98f4dd4cd92842f5a541272f86f760225a64a29928eddef14bdb2edb986"
+        }
+      ]
+    },
+    {
+      "id": "onnx-community/deid_bert_i2b2-ONNX",
+      "revision": "83055e30b17004448518fbb9b54fd4dc266136b6",
+      "license": "MIT (upstream obi/deid_bert_i2b2)",
+      "files": [
+        {
+          "path": "config.json",
+          "sha256": "fac228c11a795dca03025527f660796f71e755c34c2974cdc912bd9117a68993"
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "cb26b43c98e8266ae3e99c2a583cf8315d73b33a17e6b20b4df7ff1f22392d34"
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "ad7746b4968fb60d6e2adb18b32f5699cb24d13a33c7d82abceb097fbbd70aa8"
+        },
+        {
+          "path": "special_tokens_map.json",
+          "sha256": "5d5b662e421ea9fac075174bb0688ee0d9431699900b90662acd44b2a350503a"
+        },
+        {
+          "path": "onnx/model_quantized.onnx",
+          "sha256": "16f861980bfc21e13ad9b1270b1dd67c4235b56b397ef310ab40b8ed5aba5ce2"
+        }
+      ]
+    }
+  ]
+}

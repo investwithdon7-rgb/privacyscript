@@ -190,5 +190,20 @@ if (fs.existsSync(langSrcDir)) {
   );
 }
 
+// ── More languages: pinned npm data packages (@tesseract.js-data/<lang>,
+//    MIT, version fixed in package.json / package-lock integrity hashes).
+//    The "best_int" (LSTM) variant matches what tesseract.js loads.
+for (const lang of ['deu', 'spa', 'nld', 'fra', 'ita', 'por']) {
+  const src = path.join(__dirname, '..', 'node_modules', '@tesseract.js-data', lang, '4.0.0_best_int', `${lang}.traineddata.gz`);
+  if (!fs.existsSync(src)) {
+    console.warn(`[copy-tesseract-assets] WARNING: ${lang} language data missing (npm install?) — OCR in that language will be unavailable.`);
+    continue;
+  }
+  fs.mkdirSync(langDestDir, { recursive: true });
+  fs.copyFileSync(src, path.join(langDestDir, `${lang}.traineddata.gz`));
+  console.log(`[copy-tesseract-assets] lang/${lang}.traineddata.gz  (${(fs.statSync(src).size / 1048576).toFixed(1)} MB)`);
+  copied++;
+}
+
 console.log(`[copy-tesseract-assets] done — ${copied} files copied, ${patched} patched (public/tesseract/)`);
 console.log(`[copy-tesseract-assets] basePath="${basePath}" (override with NEXT_PUBLIC_BASE_PATH)`);

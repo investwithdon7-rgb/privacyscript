@@ -1458,6 +1458,11 @@ export function releaseBlockReason(s = getSession()): string | null {
     return 'Parts of this file are in a script PrivacyScript cannot check, and they were not all removed.';
   }
   if (!s.validation.passed) return 'An original identifier was found in the cleaned file.';
+  // Rules alone miss many names: never release a rules-only result as if the
+  // full check had run. (Photos need no name model: every field is removed.)
+  if (s.format !== 'IMAGE' && getNerStatus().error) {
+    return 'The name-detection model could not be loaded on this device, so names were only partly checked. Nothing was released. Open PrivacyScript once while online (the model is then kept for offline use) and try again.';
+  }
   if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
     return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';
   }

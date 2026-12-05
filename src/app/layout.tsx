@@ -103,6 +103,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 window.addEventListener('load', function() {
                   navigator.serviceWorker.register('/privacyscript/sw.js')
                     .catch(function() { /* SW registration failure is non-fatal */ });
+                  // Hand the worker the app files already loaded (first visit),
+                  // now and again later, so the app also works offline.
+                  var share = function() {
+                    navigator.serviceWorker.ready.then(function(reg) {
+                      var urls = performance.getEntriesByType('resource').map(function(e) { return e.name; });
+                      urls.push(location.href);
+                      if (reg.active) reg.active.postMessage({ type: 'cache-urls', urls: urls });
+                    });
+                  };
+                  share();
+                  setInterval(share, 20000);
                 });
               }
             `

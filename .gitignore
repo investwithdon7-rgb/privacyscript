@@ -34,3 +34,6 @@ PH records/Sample * German.txt
 # Third-party benchmark datasets (downloaded locally, never committed or shipped)
 benchmark-data/
 .benchmark.cjs
+
+# Name models: prepared at build time from models/manifest.json (pinned hashes)
+public/models/*/

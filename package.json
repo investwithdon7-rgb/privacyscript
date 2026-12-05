@@ -4,13 +4,13 @@
   "private": true,
   "description": "PrivacyScript by TekDruid — client-side health record de-identification.",
   "scripts": {
-    "dev": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && next dev",
-    "build": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && next build",
+    "dev": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js && next dev",
+    "build": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js && next build && node scripts/write-precache.js",
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",
-    "postinstall": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js"
+    "postinstall": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js"
   },
   "dependencies": {
     "@types/papaparse": "^5.3.14",
@@ -30,6 +30,12 @@
   },
   "devDependencies": {
     "@peculiar/webcrypto": "^1.7.1",
+    "@tesseract.js-data/deu": "1.0.0",
+    "@tesseract.js-data/fra": "1.0.0",
+    "@tesseract.js-data/ita": "1.0.0",
+    "@tesseract.js-data/nld": "1.0.0",
+    "@tesseract.js-data/por": "1.0.0",
+    "@tesseract.js-data/spa": "1.0.0",
     "@types/node": "20.14.0",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",

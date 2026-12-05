@@ -45,14 +45,11 @@
   #                       On the public tekdruid.com URL the Cloudflare Worker
   #                       REPLACES unsafe-inline with a per-request nonce, so the
   #                       production surface is strictly nonce-only.
-  # huggingface.co      — first-load NER model download only (cached IndexedDB).
-  # *.xethub.hf.co     — HuggingFace XetHub CAS storage (new CDN infra, e.g.
-  #                       cas-bridge.xethub.hf.co) used for model file chunks.
-  # *.hf.co            — HuggingFace shortlink domain; covers future HF hosts.
-  # cdn.jsdelivr.net   — Tesseract.js language data (.traineddata) fetched on
-  #                       first OCR use and cached in IndexedDB thereafter.
-  #                       worker.min.js + core WASM are self-hosted (script-src
-  #                       'self'); only the traineddata fetch needs this origin.
+  # connect-src 'self' ONLY — the name models (public/models/, hash-pinned
+  #                       parts), OCR language data (public/tesseract/lang/),
+  #                       WASM and workers are all served by this site. No
+  #                       third-party host is contacted at run time
+  #                       (huggingface.co and cdn.jsdelivr.net removed 2026-12-04).
   # upgrade-insecure-requests — forces any accidental http:// ref to https://.
   # block-all-mixed-content   — belt-and-braces against mixed content.
   #
@@ -61,7 +58,7 @@
   # (data: URIs are opaque-origin and cannot carry CORP headers). The build script
   # now patches the WASM loaders to fetch from a same-origin absolute URL instead,
   # so data: is no longer needed in connect-src.
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://huggingface.co https://cdn-lfs.huggingface.co https://cdn-lfs-us-1.huggingface.co https://*.xethub.hf.co https://*.hf.co https://cdn.jsdelivr.net; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests; block-all-mixed-content
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests; block-all-mixed-content
 
   # ── Caching — default no-store for all pages ─────────────────────────────
   # Health tool — page HTML must never be cached in the browser (shared device

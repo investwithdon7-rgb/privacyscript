@@ -278,9 +278,29 @@ export async function loadNerPipeline(
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency ?? 1 : 1;
   tx.env.backends.onnx.wasm.numThreads = isolated ? Math.max(1, Math.min(4, cores - 1)) : 1;
 
-  // Allow remote model fetch; cache in IndexedDB.
-  tx.env.allowLocalModels = false;
-  tx.env.useBrowserCache = typeof caches !== 'undefined';
+  const inBrowser =
+    typeof self !== 'undefined' &&
+    (typeof (self as { document?: unknown }).document !== 'undefined' ||
+      typeof (self as { importScripts?: unknown }).importScripts === 'function');
+  if (inBrowser) {
+    // Browser (page or worker): models come only from this site
+    // (public/models/, prepared and hash-pinned at build time). The large
+    // .onnx file is fetched as verified parts and assembled once.
+    const { prepareModelFile, memoryCache } = await import('@/engine/model-assets');
+    const base = `${BASE_PATH}/models/`;
+    const where = await prepareModelFile(`${base}${NER_MODELS[key].id}/onnx/model_quantized.onnx`, (pct) =>
+      onProgress?.(pct, 'Loading model…')
+    );
+    tx.env.allowRemoteModels = false;
+    tx.env.allowLocalModels = true;
+    tx.env.localModelPath = base;
+    tx.env.useBrowserCache = where === 'browser-cache';
+    tx.env.useCustomCache = where === 'memory';
+    (tx.env as unknown as { customCache: unknown }).customCache = memoryCache;
+  } else {
+    // Node (benchmarks, local tests): file cache under env.cacheDir.
+    tx.env.allowLocalModels = false;
+  }
   const pipeline = await tx.pipeline('token-classification', NER_MODELS[key].id, {
     quantized: true,
     progress_callback: (p: { progress?: number; status?: string }) => {
