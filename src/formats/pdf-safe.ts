@@ -36,7 +36,12 @@ import {
   popGraphicsState,
   concatTransformationMatrix,
   drawObject,
+  PDFOperator,
+  PDFNumber,
 } from 'pdf-lib';
+
+/** PDF text operator Tz (horizontal scaling, percent); pdf-lib has no helper. */
+const setHorizontalScaling = (pct: number) => PDFOperator.of('Tz' as never, [PDFNumber.of(Math.round(pct * 100) / 100)]);
 import type { PdfIngest, PdfTextItem, RedactionStyle } from '@/formats/pdf-typed';
 import type { ScannedPdfIngest, ScannedPdfPage } from '@/formats/pdf-scanned';
 
@@ -379,10 +384,14 @@ export async function assembleImagePdf(pictures: PagePicture[]): Promise<Uint8Ar
         .join('')
         .trim();
       if (!text || !(run.size > 0.5)) continue;
-      let size = run.size;
+      // Keep the height, and stretch or squeeze the run horizontally (PDF
+      // "Tz") so selecting text lines up with the words in the picture.
+      const size = run.size;
       const natural = font.widthOfTextAtSize(text, size);
-      if (natural > run.width * 1.05 && run.width > 1) size *= run.width / natural;
+      const stretch = run.width > 1 && natural > 0 ? Math.max(40, Math.min(250, (100 * run.width) / natural)) : 100;
+      page.pushOperators(setHorizontalScaling(stretch));
       page.drawText(text, { x: run.x, y: run.y, size, font, rotate: degrees(run.angle), opacity: 0 });
+      page.pushOperators(setHorizontalScaling(100));
     }
   }
   doc.setProducer('PrivacyScript');
