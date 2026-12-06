@@ -77,3 +77,15 @@ describe('end-to-end pipeline', () => {
     expect(result.text).not.toContain('12/03/1955');
   });
 });
+
+describe('OCR digit slips', () => {
+  it('finds phone numbers and dates with look-alike letters, keeping positions', async () => {
+    const { runRules, repairOcrDigits } = await import('@/engine/detect');
+    expect(repairOcrDigits('Tel 07700 9OO123')).toBe('Tel 07700 900123');
+    expect(repairOcrDigits('BOLD Oslo')).toBe('BOLD Oslo');
+    const t = 'Phone: 07700 9OO123, born 2l/03/1961.';
+    const got = runRules(t).map((s) => `${s.label}:${s.text}`);
+    expect(got.some((g) => g.includes('9OO123'))).toBe(true);
+    expect(got.some((g) => g.startsWith('DATE:') && g.includes('2l/03/1961'))).toBe(true);
+  });
+});

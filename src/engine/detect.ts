@@ -60,7 +60,37 @@ export interface DetectionResult {
  * about the original (the IDENTIFIER_RULES.find call inside the merge inner
  * loop) is fixed below by PRIORITY_BY_LABEL.
  */
+/**
+ * OCR often reads digits as look-alike letters ("07700 9OO123", "2l/03/1961").
+ * In tokens that are mostly digits, read O/o as 0, I/l/| as 1, S as 5 and B
+ * as 8. Same length, so positions stay the same.
+ */
+export function repairOcrDigits(text: string): string {
+  return text.replace(/[0-9OoIl|SB][0-9OoIl|SB./-]{2,}/g, (tok) => {
+    const digits = (tok.match(/\d/g) ?? []).length;
+    const letters = (tok.match(/[OoIl|SB]/g) ?? []).length;
+    // Mostly digits, with at most one look-alike letter per two digits.
+    if (digits < 2 || letters === 0 || letters * 2 > digits) return tok;
+    return tok.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
+  });
+}
+
 export function runRules(text: string): Span[] {
+  const spans = runRulesOn(text);
+  // Numbers with OCR letter slips: rules on the repaired copy; new finds are
+  // kept with the original characters (same positions).
+  const repaired = repairOcrDigits(text);
+  if (repaired !== text) {
+    for (const sp of runRulesOn(repaired)) {
+      // Already found whole on the original text: nothing new.
+      if (spans.some((o) => o.start <= sp.start && o.end >= sp.end)) continue;
+      spans.push({ ...sp, text: text.slice(sp.start, sp.end) });
+    }
+  }
+  return spans;
+}
+
+function runRulesOn(text: string): Span[] {
   const spans: Span[] = [];
   for (const rule of IDENTIFIER_RULES) {
     // Reset lastIndex so the same rule can be reused safely.
