@@ -3,8 +3,9 @@
  * with OCR, turn it into reviewable lines, and map redacted words back to
  * pixel boxes for formats/dicom.ts to black out.
  *
- * Only the first frame is read: burned-in banners sit at the same place in
- * every frame, and the boxes are blacked out in all of them.
+ * Every distinct frame is read (identical frames once), because an overlay
+ * can appear on any frame; boxes are blacked out in all frames. Files with
+ * too many distinct frames to read here are blocked, not sampled.
  */
 
 import { frameToGrey, type PixelBox, type PixelInfo } from '@/formats/dicom';
@@ -220,17 +221,42 @@ export async function readBurnedInText(info: PixelInfo, frame = 0): Promise<OcrL
   );
 }
 
+/** Most distinct frames read in the browser; more blocks the file. */
+export const MAX_OCR_FRAMES = 300;
+
+export class TooManyFramesError extends Error {
+  constructor(public frames: number) {
+    super(`This image has ${frames} different frames; at most ${MAX_OCR_FRAMES} can be checked here.`);
+    this.name = 'TooManyFramesError';
+  }
+}
+
 /**
- * Burned-in text from a multi-frame image: the first, middle and last frames
- * are read and their lines combined (overlays usually sit in the same place
- * on every frame; reading every frame of a long cine loop would be too slow).
+ * Burned-in text from every frame. Frames whose pixels are identical to one
+ * already read are skipped (same pixels, same text); every other frame is
+ * read, because an overlay can appear on any frame. A file with more than
+ * MAX_OCR_FRAMES distinct frames cannot be fully checked in the browser and
+ * throws TooManyFramesError (the caller blocks release): checking a sample of
+ * frames is never treated as a complete check.
  */
-export async function readBurnedInTextFrames(info: PixelInfo): Promise<OcrLine[]> {
-  const picks = Array.from(new Set([0, Math.floor((info.frames - 1) / 2), info.frames - 1])).filter((f) => f >= 0);
+export async function readBurnedInTextFrames(
+  info: PixelInfo,
+  onProgress?: (done: number, total: number) => void
+): Promise<OcrLine[]> {
+  const distinct: number[] = [];
+  const hashes = new Set<string>();
+  for (let f = 0; f < info.frames; f++) {
+    const h = frameHash(info, f);
+    if (hashes.has(h)) continue;
+    hashes.add(h);
+    distinct.push(f);
+  }
+  if (distinct.length > MAX_OCR_FRAMES) throw new TooManyFramesError(distinct.length);
   const out: OcrLine[] = [];
   const seen = new Set<string>();
-  for (const f of picks) {
-    for (const line of await readBurnedInText(info, f)) {
+  for (let i = 0; i < distinct.length; i++) {
+    onProgress?.(i, distinct.length);
+    for (const line of await readBurnedInText(info, distinct[i])) {
       const key = line.text.trim().toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -238,4 +264,17 @@ export async function readBurnedInTextFrames(info: PixelInfo): Promise<OcrLine[]
     }
   }
   return out;
+}
+
+/** FNV-1a over a frame's bytes, plus its length (exact-duplicate test only). */
+function frameHash(info: PixelInfo, f: number): string {
+  const start = f * info.frameBytes;
+  const end = Math.min(start + info.frameBytes, info.value.length);
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = start; i < end; i++) {
+    h1 = Math.imul(h1 ^ info.value[i], 0x01000193);
+    h2 = Math.imul(h2 ^ info.value[i], 0x5bd1e995);
+  }
+  return `${end - start}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
 }
