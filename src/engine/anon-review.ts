@@ -26,7 +26,7 @@ export const REVIEW_QUESTIONS = [
   {
     id: 'context',
     title: 'Identifying context',
-    ask: 'Could someone tell who this is from the story itself: a rare job, event, place, family situation or condition?',
+    ask: 'Could someone tell who this is from the story itself: a rare or unusual job, an unusual medical event (a first case, an accident in the news), where they live combined with other details, their family situation, how they joined a study, or a rare condition?',
   },
   {
     id: 'singling',
@@ -36,7 +36,7 @@ export const REVIEW_QUESTIONS = [
   {
     id: 'linking',
     title: 'Linking',
-    ask: 'Could the people receiving it link it to other information they have or can easily find (their own records, social media, news)?',
+    ask: 'Could the people receiving it link it to other information they have or can easily find: their own records, other letters or study files about the same person, recruitment lists, social media or news?',
   },
   {
     id: 'inference',

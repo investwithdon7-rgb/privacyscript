@@ -43,6 +43,10 @@ export interface SessionState {
   /** PDF pages with text OCR could not read clearly (1-based): a person must look. */
   pictureReviewPages: number[];
   pictureReviewAck: boolean;
+  /** Passages that may identify someone by context (letters, reports, PDFs). */
+  contextFlags: import('@/engine/context-risk').DocumentContextFlag[];
+  /** flag id → decision; required for every flag before anonymised release. */
+  contextDecisions: Record<number, 'keep' | 'remove'>;
   /** Reviewer sign-off for anonymising one document (anon-review.ts). */
   anonReview: import('@/engine/anon-review').AnonReviewRecord | null;
   /**
@@ -118,6 +122,8 @@ const INITIAL: SessionState = {
   originalSize: 0,
   detection: null,
   quasiToRedact: new Set(),
+  contextFlags: [],
+  contextDecisions: {},
   anonReview: null,
   ocrChoice: 'auto',
   ocrPlan: null,

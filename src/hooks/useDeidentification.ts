@@ -286,7 +286,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
         const dicom: DicomWithOcr = { ...(await ingestDicom(sourceBytes)), ocrLines: [] };
         // Text burned into the picture: read it so it goes through the same
         // review as every other field. Uncompressed images are read directly;
-        // baseline JPEG is decoded by the browser itself (first frame only).
+        // baseline JPEG is decoded by the browser itself. Every distinct frame is read.
         const burned = dicom.burnedIn === 'YES' || dicom.burnedIn === 'LIKELY';
         dicom.pixelCheck = burned ? 'unreadable' : 'not-needed';
         if (burned && typeof document !== 'undefined') {
@@ -303,12 +303,24 @@ export async function ingestAndDetect(file: File): Promise<void> {
               }
             }
             if (pixels) {
-              dicom.ocrLines = await ocr.readBurnedInTextFrames(pixels);
+              // Every distinct frame is read; a sample is never a full check.
+              dicom.ocrLines = await ocr.readBurnedInTextFrames(pixels, (done, total) =>
+                updateSession({
+                  scanProgress: {
+                    pagesDone: done,
+                    pagesTotal: total,
+                    currentPage: done + 1,
+                    message: `Reading text burned into frame ${done + 1} of ${total}`,
+                  },
+                })
+              );
+              updateSession({ scanProgress: null });
               dicom.pixelCheck = 'checked';
             }
-          } catch {
+          } catch (e) {
+            updateSession({ scanProgress: null });
             dicom.ocrLines = []; // OCR failed: the pixels stay unverified (export blocked)
-            dicom.pixelCheck = 'unreadable';
+            dicom.pixelCheck = (e as Error)?.name === 'TooManyFramesError' || /different frames/.test(String((e as Error)?.message)) ? 'too-many' : 'unreadable';
           }
         }
         parsedOriginal = dicom;
@@ -385,9 +397,21 @@ export async function ingestAndDetect(file: File): Promise<void> {
           onProgress: onNerProgress,
         });
     updateSession({ nerProgress: null });
-    const detection = transcriptInfo
+    let detection = transcriptInfo
       ? detectTranscript(text, transcriptInfo, nerSpans, forcedSpans)
       : detect(text, [...nerSpans, ...forcedSpans]);
+    // Words in pictures and stamps that could be names the rules and the
+    // model do not know: offered once each for review.
+    const pics = (parsedOriginal as { pages?: Array<{ text: string; pictures?: { offset: number } }> } | null)?.pages;
+    if (effectiveFormat === 'PDF_TYPED' && pics?.some((p) => p.pictures)) {
+      const { pictureRanges, pictureWordCandidates } = await import('@/engine/picture-words');
+      const extra = pictureWordCandidates(text, pictureRanges(pics), [
+        ...detection.spans,
+        ...detection.quasiSpans,
+        ...detection.uncertainSpans,
+      ]);
+      if (extra.length) detection = { ...detection, uncertainSpans: [...detection.uncertainSpans, ...extra] };
+    }
     let transcript: TranscriptState | null = null;
     if (transcriptInfo) {
       transcript = {
@@ -423,9 +447,17 @@ export async function ingestAndDetect(file: File): Promise<void> {
     const { suggestOrigin } = await import('@/engine/jurisdiction');
     const origin = suggestOrigin(text, [...detection.spans, ...forcedSpans]);
 
+    // Letters, reports and PDFs: sentences that may identify someone without
+    // a name (decided by a person before anonymised release).
+    const { documentContextFlags } = await import('@/engine/context-risk');
+    const freeText = ['TEXT', 'DOCX', 'PDF_TYPED', 'PDF_SCANNED'].includes(effectiveFormat);
+    const contextFlags = !transcriptInfo && freeText ? documentContextFlags(text) : [];
+
     updateSession({
       detection,
       transcript,
+      contextFlags,
+      contextDecisions: {},
       origin,
       scriptWarning,
       scriptAcknowledged: false,
@@ -686,6 +718,12 @@ export async function finalise(): Promise<void> {
     const tr = s.transcript;
     const removedFlags = tr ? tr.flags.filter((f) => tr.flagDecisions[f.id] === 'remove') : [];
     const passageSpans = removedFlags.map((f) => passageSpan(s.originalText!, f));
+    // Letters and reports (anonymise mode): context passages the user removed.
+    if (s.mode === 'ANONYMISE') {
+      for (const f of s.contextFlags) {
+        if (s.contextDecisions[f.id] === 'remove') passageSpans.push(passageSpan(s.originalText!, f));
+      }
+    }
     // Passages in a script PrivacyScript cannot read: removed whole (the user
     // chose this; ticking a box alone no longer releases unchecked text).
     if (s.scriptWarning?.severity === 'PARTIAL' && s.scriptAcknowledged) {
@@ -852,6 +890,18 @@ export async function finalise(): Promise<void> {
         s.mode
       );
     }
+    if (s.mode === 'ANONYMISE' && s.contextFlags.length > 0) {
+      const { contextRisk } = await import('@/engine/context-risk');
+      const kept = s.contextFlags.filter((f) => s.contextDecisions[f.id] !== 'remove').map((f) => f.category);
+      const ctx = contextRisk(kept, new Set(retainedQuasi.map((q) => q.label)).size);
+      const mustRemove = [...risk.mustRemove, ...ctx.mustRemove];
+      risk = {
+        ...risk,
+        mustRemove,
+        reasons: [...risk.reasons.filter((r) => !(kept.length && /^All quasi-identifiers/.test(r))), ...ctx.reasons],
+        level: mustRemove.length > 0 ? 'HIGH' : risk.level === 'LOW' && kept.length > 0 ? 'MEDIUM' : risk.level,
+      };
+    }
     if (dicomOut) risk = withBurnedInRisk(risk, s.parsedOriginal as DicomWithOcr);
     if (imageOut) {
       risk = {
@@ -1017,6 +1067,7 @@ export async function finalise(): Promise<void> {
       notes: [
         ...tabularNotes,
         ...possibleNameNotes(s),
+        ...contextAuditNotes(s),
         ...(validation.passed
           ? []
           : [`${validation.leaks.length} potential leak(s) detected — review before sharing.`]),
@@ -1087,7 +1138,7 @@ type DicomWithOcr = DicomIngest & {
    * not be decoded or read: export is blocked), 'not-needed' (the file and
    * modality give no sign of burned-in text).
    */
-  pixelCheck?: 'checked' | 'unreadable' | 'not-needed';
+  pixelCheck?: 'checked' | 'unreadable' | 'too-many' | 'not-needed';
 };
 
 /**
@@ -1191,6 +1242,20 @@ function mergeTabularRisk(
   return { ...base, level, kAnonymity: k, lDiversity: l, reasons, breakdown };
 }
 
+/** Context passages in letters and reports: counts per category only, no text. */
+function contextAuditNotes(s: ReturnType<typeof getSession>): string[] {
+  if (s.mode !== 'ANONYMISE' || s.contextFlags.length === 0) return [];
+  const by = new Map<string, { removed: number; kept: number }>();
+  for (const f of s.contextFlags) {
+    const e = by.get(f.category) ?? { removed: 0, kept: 0 };
+    if (s.contextDecisions[f.id] === 'remove') e.removed++;
+    else e.kept++;
+    by.set(f.category, e);
+  }
+  const parts = Array.from(by, ([c, e]) => `${c}: removed ${e.removed}, kept ${e.kept}`);
+  return [`Passages flagged for possible identification by context: ${s.contextFlags.length} (${parts.join('; ')}). Each was decided by the user.`];
+}
+
 function transcriptAuditNotes(tr: TranscriptState): string[] {
   const decisions = Object.values(tr.flagDecisions);
   const named = tr.info.speakers.filter((sp) => sp.isName).length;
@@ -1274,15 +1339,22 @@ async function safePdfOutput(
   const { runRules } = await import('@/engine/detect');
   // Rules, and the same name model used for detection, on each finished
   // page's text outside the boxes: not only repeats of found values or
-  // rule-shaped numbers. Institutions are left out (the user may keep them).
+  // rule-shaped numbers. Institutions and other quasi-identifiers count too,
+  // unless the user kept that very text (it is then in the cleaned text).
+  const keptNorm = normaliseForMatch(cleanedText);
+  const notKept = (text: string, sp: { start: number; end: number; category?: string; label: string }) => {
+    if (sp.category !== 'QUASI' && sp.label !== 'INSTITUTION') return true;
+    const t = normaliseForMatch(text.slice(sp.start, sp.end));
+    return !(t.length >= 3 && keptNorm.includes(t));
+  };
   const findRules = (text: string) => runRules(text).filter((sp) => sp.category !== 'QUASI');
   const findIdentifiers = async (text: string) => {
-    const rules = findRules(text);
+    const rules = runRules(text).filter((sp) => notKept(text, sp));
     if (!text.trim()) return rules;
     const named = await runClinicalNER(text).catch(() => {
       throw new Error('The name-detection model could not check the finished pages. No PDF was made.');
     });
-    return [...rules, ...named.filter((sp) => (sp.confidence ?? 1) >= 0.85 && sp.label !== 'INSTITUTION')];
+    return [...rules, ...named.filter((sp) => (sp.confidence ?? 1) >= 0.85 && notKept(text, sp))];
   };
   try {
     let all = masks;
@@ -1497,8 +1569,14 @@ export function releaseBlockReason(s = getSession()): string | null {
   if (s.format !== 'IMAGE' && getNerStatus().error) {
     return 'The name-detection model could not be loaded on this device, so names were only partly checked. Nothing was released. Open PrivacyScript once while online (the model is then kept for offline use) and try again.';
   }
+  if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'too-many') {
+    return 'This image probably has names or dates burned into the picture, and it has more different frames than can be checked here (300). Checking only some frames is not enough, so it cannot be released. Remove the text with your imaging software, or split the series, first.';
+  }
   if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
     return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';
+  }
+  if (s.mode === 'ANONYMISE' && s.contextFlags.some((f) => s.contextDecisions[f.id] === undefined)) {
+    return 'Some sentences that could identify someone have not been decided yet. Go back and choose Keep or Remove for each.';
   }
   if (s.mode === 'ANONYMISE') {
     const threshold = COMPLIANCE_PROFILES[s.complianceProfile ?? 'GDPR_ANON']?.kThreshold ?? K_ANONYMITY_THRESHOLD;
@@ -1513,7 +1591,8 @@ export function releaseBlockReason(s = getSession()): string | null {
     }
   }
   return null;
-}/** Errors from the PDF reader, in plain language (they reach the user). */
+}
+/** Errors from the PDF reader, in plain language (they reach the user). */
 function friendlyReadError(err: Error): string {
   const name = err?.name ?? '';
   const msg = err?.message ?? String(err);

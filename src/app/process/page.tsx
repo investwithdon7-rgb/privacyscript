@@ -10,6 +10,7 @@ import { UncertainDetectionsPanel } from '@/components/UncertainDetectionsPanel'
 import { SpanEditor } from '@/components/SpanEditor';
 import { SurveyColumnsPanel } from '@/components/SurveyColumnsPanel';
 import { TranscriptPanel } from '@/components/TranscriptPanel';
+import { ContextPassagesPanel } from '@/components/ContextPassagesPanel';
 import { ScanStages } from '@/components/ScanStages';
 import { OriginBanner } from '@/components/OriginBanner';
 import { ReplacementStyleChoice } from '@/components/ReplacementStyleChoice';
@@ -30,6 +31,7 @@ export default function ProcessPage() {
   const s = useSession();
   // A finished review step the user chose to reopen with "Change".
   const [reopened, setReopened] = useState<string | null>(null);
+  const [contextDone, setContextDone] = useState(false);
 
   // Redirect home if the user lands here without a staged file.
   useEffect(() => {
@@ -232,6 +234,33 @@ export default function ProcessPage() {
           mode={mode}
           onChange={setTranscript}
           onConfirm={() => updateSession({ transcript: { ...transcript, confirmed: true } })}
+        />
+      ),
+    });
+  }
+
+  // Letters and reports being anonymised: sentences that may identify someone.
+  if (s.mode === 'ANONYMISE' && s.contextFlags.length > 0) {
+    const flags = s.contextFlags;
+    const decided = flags.every((f) => s.contextDecisions[f.id] !== undefined);
+    steps.push({
+      id: 'context',
+      title: `Decide on ${flags.length} sentence${flags.length === 1 ? '' : 's'} that could identify someone`,
+      whatToDo: 'Read each highlighted sentence and choose Keep or Remove. Press "Confirm and continue" when done.',
+      done: decided && contextDone && reopened !== 'context',
+      summary: `${Object.values(s.contextDecisions).filter((d) => d === 'remove').length} removed · ${
+        Object.values(s.contextDecisions).filter((d) => d === 'keep').length
+      } kept`,
+      onChange: () => setReopened('context'),
+      render: () => (
+        <ContextPassagesPanel
+          flags={flags}
+          decisions={s.contextDecisions}
+          onChange={(next) => updateSession({ contextDecisions: next })}
+          onConfirm={() => {
+            setContextDone(true);
+            setReopened(null);
+          }}
         />
       ),
     });

@@ -23,7 +23,7 @@ import { useCallback, useRef, useState } from 'react';
 import { cancelNer, NerCancelledError, runClinicalNER } from '@/engine/ner';
 import { generateSessionSecret, encryptKeyFile, type SessionSecret } from '@/engine/crypto';
 import { downloadBlob, downloadJSON } from '@/engine/output';
-import { finaliseFile, prepareFile, type FinalisedFile, type PreparedFile } from '@/engine/batch';
+import { finaliseFile, prepareFile, reviewFlags, type FinalisedFile, type PreparedFile } from '@/engine/batch';
 import { assignStudySpeakers, createLabelRegistry } from '@/engine/transcript';
 import { ENGINE_NAME, ENGINE_VERSION, type ComplianceProfileId, type Mode } from '@/lib/constants';
 
@@ -124,7 +124,7 @@ export function useBatchDeidentification() {
                   ? `Part is in ${p.scriptWarning.scripts.join(', ') || 'a script'} that cannot be checked. It will be held back; open it on its own.`
                   : undefined,
                 spansFound: (p.detection?.spans.length ?? 0) + (p.detection?.quasiSpans.length ?? 0),
-                flags: p.transcript?.flags.length ?? 0,
+                flags: p.transcript?.flags.length ?? p.contextFlags?.length ?? 0,
               }
         );
       } catch (err) {
@@ -152,9 +152,7 @@ export function useBatchDeidentification() {
     setState((s) => ({
       ...s,
       decisions: Object.fromEntries(
-        s.prepared
-          .filter((p) => p.transcript)
-          .map((p) => [p.id, Object.fromEntries(p.transcript!.flags.map((f) => [f.id, d]))])
+        s.prepared.map((p) => [p.id, Object.fromEntries(reviewFlags(p, s.mode).map((f) => [f.id, d]))])
       ),
     }));
   }, []);

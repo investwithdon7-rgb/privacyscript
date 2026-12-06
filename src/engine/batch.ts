@@ -38,6 +38,7 @@ import {
 import { COMPLIANCE_PROFILES, type ComplianceProfileId, type Mode } from '@/lib/constants';
 import { assessScriptCoverage, type ScriptWarning } from '@/engine/script-coverage';
 import { currentWordList, wordListSpans } from '@/engine/wordlist';
+import { contextRisk, documentContextFlags, type DocumentContextFlag } from '@/engine/context-risk';
 
 export type NerRunner = (text: string, opts?: NerRunOptions) => Promise<Span[]>;
 
@@ -51,6 +52,8 @@ export interface PreparedFile {
   text: string;
   detection?: DetectionResult;
   transcript?: { info: TranscriptInfo; flags: ContextFlag[] };
+  /** Letters and notes: sentences that may identify by context (anonymise mode). */
+  contextFlags?: DocumentContextFlag[];
   /** Original bytes for DOCX in-place rebuild. */
   docxBytes?: ArrayBuffer;
   /** Part of the text is in a script the engine cannot read (PARTIAL). */
@@ -129,7 +132,20 @@ export async function prepareFile(file: File, id: string, ner: NerRunner): Promi
       transcript: { info, flags: contextualFlags(text, info) },
     };
   }
-  return { ...base, text, docxBytes, scriptWarning, detection: detect(text, [...nerSpans, ...listSpans]) };
+  return {
+    ...base,
+    text,
+    docxBytes,
+    scriptWarning,
+    detection: detect(text, [...nerSpans, ...listSpans]),
+    contextFlags: format === 'TEXT' || format === 'DOCX' ? documentContextFlags(text) : [],
+  };
+}
+
+/** The flags a person must decide for this file in this mode. */
+export function reviewFlags(p: PreparedFile, mode: Mode | null): ContextFlag[] {
+  if (p.transcript) return p.transcript.flags;
+  return mode === 'ANONYMISE' ? p.contextFlags ?? [] : [];
 }
 
 export interface FinaliseOptions {
@@ -169,9 +185,8 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
           .map((q) => q.label)
   );
 
-  const removed = p.transcript
-    ? p.transcript.flags.filter((f) => opts.decisions[f.id] === 'remove')
-    : [];
+  const flags = reviewFlags(p, opts.mode);
+  const removed = flags.filter((f) => opts.decisions[f.id] === 'remove');
   // Batch has no per-name review screen, so the model's possible names are
   // redacted by default: over-redacting is the safe direction.
   const possibleNames = (detection.uncertainSpans ?? []).filter(
@@ -213,12 +228,18 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
   });
 
   const retainedQuasi = detection.quasiSpans.filter((q) => !quasiToRedact.has(q.label));
-  const risk = assessRisk({
+  let risk = assessRisk({
     detectedSpans: detection.spans,
     retainedQuasiSpans: retainedQuasi,
     recordCount: 1,
     kThreshold: profile.kThreshold,
   });
+  if (opts.mode === 'ANONYMISE' && !p.transcript && (p.contextFlags?.length ?? 0) > 0) {
+    const kept = p.contextFlags!.filter((f) => opts.decisions[f.id] !== 'remove').map((f) => f.category);
+    const ctx = contextRisk(kept, new Set(retainedQuasi.map((q) => q.label)).size);
+    const mustRemove = [...risk.mustRemove, ...ctx.mustRemove];
+    risk = { ...risk, mustRemove, reasons: [...risk.reasons.filter((r) => !(kept.length && /^All quasi-identifiers/.test(r))), ...ctx.reasons], level: mustRemove.length ? 'HIGH' : risk.level };
+  }
 
   let heldBack: string | undefined;
   if (p.scriptWarning) {
@@ -227,6 +248,8 @@ export async function finaliseFile(p: PreparedFile, opts: FinaliseOptions): Prom
     heldBack = `Original identifiers still appear in the output (${validation.originalsLeaked.length}). Open this file on its own to fix it.`;
   } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity !== null && risk.kAnonymity < profile.kThreshold) {
     heldBack = `Too identifiable to count as anonymous (k = ${risk.kAnonymity}, needs ${profile.kThreshold}).`;
+  } else if (flags.some((f) => opts.decisions[f.id] === undefined)) {
+    heldBack = 'Some sentences that could identify someone were not decided.';
   } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity === null && risk.mustRemove.length > 0) {
     heldBack = `Kept details single someone out: remove ${risk.mustRemove.join(' and ')}, then try again.`;
   } else if (opts.mode === 'ANONYMISE' && risk.kAnonymity === null && opts.anonReview?.outcome !== 'approved') {

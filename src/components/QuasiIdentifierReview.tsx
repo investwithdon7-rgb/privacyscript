@@ -13,7 +13,7 @@ interface QuasiIdentifierReviewProps {
 
 const LABEL_DESCRIPTIONS: Record<string, string> = {
   RARE_DISEASE_ICD:
-    'Rare ICD-10 code. Keeping it strongly identifies the patient. We recommend redacting it.',
+    'Rare ICD-10 code. Keeping the exact code strongly identifies the patient. Ticking keeps the clinical meaning: when anonymising, the code is shortened to its category (Q90.1 becomes Q90).',
   INSTITUTION:
     'Treating institution. Combined with the date of admission, this is highly identifying.',
   ETHNICITY: 'Ethnicity or race field. A quasi-identifier under GDPR Article 9.',
@@ -74,7 +74,7 @@ export function QuasiIdentifierReview({
                     onChange={() => onToggle(label)}
                     className="w-4 h-4 accent-[#4F46E5]"
                   />
-                  <span className="text-sm">Redact</span>
+                  <span className="text-sm">{label === 'RARE_DISEASE_ICD' ? 'Generalise' : 'Redact'}</span>
                 </label>
               </li>
             );

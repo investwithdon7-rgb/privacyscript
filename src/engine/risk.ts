@@ -74,12 +74,12 @@ export function assessRisk(input: RiskInput): RiskAssessment {
     reasons.push(`${retainedCount} quasi-identifier types kept: their combination may single someone out.`);
   }
   if (retainedLabels.has('RARE_DISEASE_ICD')) {
-    reasons.push('Rare-disease code kept: high re-identification risk.');
-    mustRemove.push('the rare-disease code');
+    reasons.push('Exact rare-disease code kept: high re-identification risk.');
+    mustRemove.push('the exact rare-disease code (generalise it to its category, or remove it)');
   }
   if (retainedLabels.has('INSTITUTION') && retainedLabels.has('OCCUPATION')) {
     reasons.push('Institution and occupation kept together: likely to identify someone.');
-    mustRemove.push('the institution or the occupation');
+    mustRemove.push('the institution or the occupation (remove or generalise one of them)');
   }
 
   // ── l-diversity ──────────────────────────────────────────────────────────

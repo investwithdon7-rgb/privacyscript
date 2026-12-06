@@ -77,3 +77,30 @@ describe('DICOM pixel gate', () => {
     expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE', parsedOriginal: { pixelCheck: 'checked' } as never })).toBeNull();
   });
 });
+
+describe('reviewer sign-off never overrides a mandatory check', () => {
+  it('every technical failure blocks an approved anonymised release', async () => {
+    const { releaseBlockReason } = await import('@/hooks/useDeidentification');
+    const { getSession } = await import('@/state/session');
+    const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
+    const approved = { answers: { direct: 'no', context: 'no', singling: 'no', linking: 'no', inference: 'no' }, recipients: 'partner', externalInfoConsidered: true, outcome: 'approved', at: 'x' } as const;
+    const ok = { passed: true, leaks: [], originalsLeaked: [] } as never;
+    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: ok, error: null, anonReview: approved };
+    expect(releaseBlockReason(base)).toBeNull();
+    const failing: Array<[string, Record<string, unknown>]> = [
+      ['pipeline error', { error: 'OCR failed' }],
+      ['checks not run', { validation: null as never }],
+      ['leak', { validation: { passed: false, leaks: [], originalsLeaked: ['x'] } as never }],
+      ['unreadable script', { scriptWarning: { severity: 'UNREADABLE', scripts: ['Thai'] } as never }],
+      ['partial script not removed', { scriptWarning: { severity: 'PARTIAL', scripts: ['Thai'] } as never, scriptAcknowledged: true, scriptRemovalVerified: false }],
+      ['unclear PDF text not looked at', { format: 'PDF_TYPED', pictureReviewPages: [2], pictureReviewAck: false }],
+      ['DICOM pixels unreadable', { format: 'DICOM', parsedOriginal: { pixelCheck: 'unreadable' } as never }],
+      ['DICOM too many frames', { format: 'DICOM', parsedOriginal: { pixelCheck: 'too-many' } as never }],
+      ['context sentence undecided', { contextFlags: [{ id: 0, start: 0, end: 5, text: 'x', reason: 'r', category: 'family' }], contextDecisions: {} }],
+      ['must-remove detail kept', { risk: { ...risk, mustRemove: ['the passage about an unusual event or first/only case'], level: 'HIGH' } }],
+    ];
+    for (const [why, patch] of failing) {
+      expect(releaseBlockReason({ ...base, ...patch } as never), why).not.toBeNull();
+    }
+  });
+});

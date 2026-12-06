@@ -1,5 +1,6 @@
 'use client';
 
+import { reviewFlags } from '@/engine/batch';
 import { AnonymisationReview } from '@/components/AnonymisationReview';
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -85,7 +86,7 @@ export default function BatchPage() {
 
   // ── Review data ────────────────────────────────────────────────────────
   const transcripts = state.prepared.filter((p) => p.transcript);
-  const allFlags = transcripts.flatMap((p) => p.transcript!.flags.map((f) => ({ file: p, flag: f })));
+  const allFlags = state.prepared.flatMap((p) => reviewFlags(p, state.mode).map((f) => ({ file: p, flag: f })));
   const undecided = allFlags.filter(({ file, flag }) => state.decisions[file.id]?.[flag.id] === undefined).length;
   const speakers = useMemo(() => {
     const byLabel = new Map<string, { label: string; display: string; files: number; isName: boolean }>();
@@ -347,7 +348,7 @@ export default function BatchPage() {
                 <p className="text-sm text-[color:var(--color-muted)] mt-1">
                   These sentences could point to one person without naming them. Automated checks can
                   miss this kind of detail, so skim the outputs before you share them.
-                  {state.mode === 'ANONYMISE' && ' Anonymised transcripts only count as anonymous after a person has checked them like this.'}
+                  {state.mode === 'ANONYMISE' && ' Anonymised files only count as anonymous after a person has checked them like this. Some kept sentences (an unusual event, study recruitment, a reference to other records, a place with other details) hold a file back.'}
                 </p>
                 {allFlags.length === 0 ? (
                   <div className="text-sm mono text-[color:var(--color-muted)] mt-3">None found.</div>
