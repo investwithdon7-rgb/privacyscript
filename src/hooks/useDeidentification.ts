@@ -690,7 +690,8 @@ export async function finalise(): Promise<void> {
   if (s.scriptWarning?.severity === 'PARTIAL' && !s.scriptAcknowledged) return;
 
   try {
-    updateSession({ error: null, stageIndex: 2 });
+    // New output: it must be read again before release.
+    updateSession({ error: null, stageIndex: 2, finalReviewAck: false });
 
     // Stage 3: REPLACE
     let secret = s.secret;
@@ -1553,6 +1554,60 @@ export function canEmitOutput(): boolean {
  * Why the cleaned file may not be released, or null if it may. Mandatory
  * checks come first: a reviewer's sign-off never overrides them.
  */
+/**
+ * The user found something in the cleaned document that still identifies
+ * someone: hide it at every mention in the original and rebuild the file
+ * (optionally adding it to this tab's word list for later files). Returns a
+ * plain message when it cannot be placed, or null.
+ */
+export async function markMissed(value: string, rememberForSession: boolean): Promise<string | null> {
+  const s = getSession();
+  const text = s.originalText;
+  if (!text || !s.detection) return 'There is no document to change.';
+  const v = value.trim();
+  const at = text.toLowerCase().indexOf(v.toLowerCase());
+  if (at < 0) {
+    return `“${v}” was not found in the text we read from this file. If it is in a picture or handwriting we could not read, this file cannot be cleaned safely here: remove it at the source, or do not share the file.`;
+  }
+  const isNumberLike = /\d/.test(v) && !/\p{L}{3,}/u.test(v.replace(/\d+/g, ''));
+  const span: Span = {
+    start: at,
+    end: at + v.length,
+    text: text.slice(at, at + v.length),
+    label: isNumberLike ? 'REFERENCE_ID' : 'NAME',
+    category: 'HIPAA',
+    source: 'rule',
+    confidence: 1,
+  };
+  if (rememberForSession) {
+    const { getWordListText, setWordListText } = await import('@/engine/wordlist');
+    const line = (isNumberLike ? 'id: ' : '') + v;
+    const cur = getWordListText();
+    if (!cur.split(/\r?\n/).includes(line)) setWordListText(cur ? `${cur}\n${line}` : line);
+  }
+  updateSession({
+    userAddedSpans: [...s.userAddedSpans, span],
+    finalReviewAck: false,
+    anonReview: null,
+    audit: s.audit,
+  });
+  await finalise();
+  const after = getSession();
+  // Counted (never the text) for the audit.
+  if (after.audit) {
+    updateSession({
+      audit: {
+        ...after.audit,
+        notes: [
+          ...(after.audit.notes ?? []).filter((n) => !n.startsWith('Final read-through:')),
+          `Final read-through: the user marked ${after.userAddedSpans.length} more item(s) to hide; the file was rebuilt and checked again.`,
+        ],
+      },
+    });
+  }
+  return after.error ?? null;
+}
+
 export function releaseBlockReason(s = getSession()): string | null {
   if (s.error) return s.error;
   if (!s.risk || !s.validation) return 'The checks have not finished.';
@@ -1574,6 +1629,10 @@ export function releaseBlockReason(s = getSession()): string | null {
   }
   if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
     return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';
+  }
+  // Pictures (photos, DICOM) have their own look-at-the-picture confirmation.
+  if (s.format !== 'IMAGE' && s.format !== 'DICOM' && !s.finalReviewAck) {
+    return 'Read the whole cleaned document and confirm, or mark what still identifies someone.';
   }
   if (s.mode === 'ANONYMISE' && s.contextFlags.some((f) => s.contextDecisions[f.id] === undefined)) {
     return 'Some sentences that could identify someone have not been decided yet. Go back and choose Keep or Remove for each.';

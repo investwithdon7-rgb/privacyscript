@@ -51,7 +51,7 @@ describe('reviewer sign-off and the release gate', () => {
     const { getSession } = await import('@/state/session');
     const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
     const approved = { answers: { direct: 'no', context: 'no', singling: 'no', linking: 'no', inference: 'no' }, recipients: 'partner', externalInfoConsidered: true, outcome: 'approved', at: 'x' } as const;
-    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null };
+    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null, finalReviewAck: true };
     expect(releaseBlockReason(base)).toMatch(/reviewer assessment/);
     expect(releaseBlockReason({ ...base, anonReview: approved })).toBeNull();
     expect(releaseBlockReason({ ...base, anonReview: { ...approved, outcome: 'not-anonymous' } })).toMatch(/Pseudonymise/);
@@ -62,6 +62,8 @@ describe('reviewer sign-off and the release gate', () => {
     expect(releaseBlockReason({ ...base, risk: rare, anonReview: approved })).toMatch(/Remove/);
     // Pseudonymise needs no sign-off.
     expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE' })).toBeNull();
+    // Both modes need the final read-through of the cleaned document.
+    expect(releaseBlockReason({ ...base, mode: 'PSEUDONYMISE', finalReviewAck: false })).toMatch(/Read the whole cleaned document/);
   });
 });
 
@@ -70,7 +72,7 @@ describe('DICOM pixel gate', () => {
     const { releaseBlockReason } = await import('@/hooks/useDeidentification');
     const { getSession } = await import('@/state/session');
     const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
-    const base = { ...getSession(), format: 'DICOM' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null };
+    const base = { ...getSession(), format: 'DICOM' as const, risk, validation: { passed: true, leaks: [], originalsLeaked: [] } as never, error: null, finalReviewAck: true };
     for (const mode of ['PSEUDONYMISE', 'ANONYMISE'] as const) {
       expect(releaseBlockReason({ ...base, mode, parsedOriginal: { pixelCheck: 'unreadable' } as never })).toMatch(/burned into the picture/);
     }
@@ -85,7 +87,7 @@ describe('reviewer sign-off never overrides a mandatory check', () => {
     const risk = assessRisk({ detectedSpans: [], retainedQuasiSpans: [], recordCount: 1 });
     const approved = { answers: { direct: 'no', context: 'no', singling: 'no', linking: 'no', inference: 'no' }, recipients: 'partner', externalInfoConsidered: true, outcome: 'approved', at: 'x' } as const;
     const ok = { passed: true, leaks: [], originalsLeaked: [] } as never;
-    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: ok, error: null, anonReview: approved };
+    const base = { ...getSession(), mode: 'ANONYMISE' as const, risk, validation: ok, error: null, anonReview: approved, finalReviewAck: true };
     expect(releaseBlockReason(base)).toBeNull();
     const failing: Array<[string, Record<string, unknown>]> = [
       ['pipeline error', { error: 'OCR failed' }],
@@ -97,6 +99,7 @@ describe('reviewer sign-off never overrides a mandatory check', () => {
       ['DICOM pixels unreadable', { format: 'DICOM', parsedOriginal: { pixelCheck: 'unreadable' } as never }],
       ['DICOM too many frames', { format: 'DICOM', parsedOriginal: { pixelCheck: 'too-many' } as never }],
       ['context sentence undecided', { contextFlags: [{ id: 0, start: 0, end: 5, text: 'x', reason: 'r', category: 'family' }], contextDecisions: {} }],
+      ['final read-through not confirmed', { finalReviewAck: false }],
       ['must-remove detail kept', { risk: { ...risk, mustRemove: ['the passage about an unusual event or first/only case'], level: 'HIGH' } }],
     ];
     for (const [why, patch] of failing) {

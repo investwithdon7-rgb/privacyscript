@@ -43,6 +43,8 @@ export interface SessionState {
   /** PDF pages with text OCR could not read clearly (1-based): a person must look. */
   pictureReviewPages: number[];
   pictureReviewAck: boolean;
+  /** A person read the whole cleaned document (FinalDocumentReview). */
+  finalReviewAck: boolean;
   /** Passages that may identify someone by context (letters, reports, PDFs). */
   contextFlags: import('@/engine/context-risk').DocumentContextFlag[];
   /** flag id → decision; required for every flag before anonymised release. */
@@ -129,6 +131,7 @@ const INITIAL: SessionState = {
   ocrPlan: null,
   pictureReviewPages: [],
   pictureReviewAck: false,
+  finalReviewAck: false,
   uncertainSpanDecisions: {},
   userAddedSpans: [],
   userDismissedSpanKeys: new Set(),

@@ -8,6 +8,7 @@ import { RiskBadge } from '@/components/RiskBadge';
 import { useSession } from '@/hooks/useSession';
 import { AnonymisationReview } from '@/components/AnonymisationReview';
 import { PdfPageCheck } from '@/components/PdfPageCheck';
+import { FinalDocumentReview } from '@/components/FinalDocumentReview';
 import { releaseBlockReason } from '@/hooks/useDeidentification';
 import { updateSession } from '@/state/session';
 import { COMPLIANCE_PROFILES } from '@/lib/constants';
@@ -16,6 +17,7 @@ export default function ReviewPage() {
   const router = useRouter();
   const s = useSession();
   const [acknowledged, setAcknowledged] = useState(false);
+  const [marking, setMarking] = useState(false);
 
   useEffect(() => {
     if (!s.risk && !s.error) router.replace('/');
@@ -272,6 +274,30 @@ export default function ReviewPage() {
               unchanged in the de-identified output. Inspect the diff and re-process before sharing.
             </p>
           </div>
+        ) : null}
+
+        {/* Final read-through of the cleaned document, in both modes */}
+        {s.stageIndex >= 6 && !s.error && (s.validation?.passed ?? false) && s.format !== 'IMAGE' && s.format !== 'DICOM' ? (
+          <FinalDocumentReview
+            text={s.replacement?.text ?? ''}
+            pdfBytes={(s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED') ? s.deidentifiedBytes : null}
+            acknowledged={s.finalReviewAck}
+            busy={marking}
+            onAcknowledge={(v) => {
+              const note = 'Final read-through: a person read the whole cleaned document and confirmed nothing in it identifies anyone.';
+              const notes = (s.audit?.notes ?? []).filter((n) => n !== note);
+              updateSession({ finalReviewAck: v, audit: s.audit ? { ...s.audit, notes: v ? [...notes, note] : notes } : s.audit });
+            }}
+            onMark={async (value, remember) => {
+              setMarking(true);
+              try {
+                const { markMissed } = await import('@/hooks/useDeidentification');
+                return await markMissed(value, remember);
+              } finally {
+                setMarking(false);
+              }
+            }}
+          />
         ) : null}
 
         {s.stageIndex >= 6 && blockReason && !s.error ? (
