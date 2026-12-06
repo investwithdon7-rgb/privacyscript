@@ -712,7 +712,8 @@ async function runOneModelOnce(
   const worker = getNerWorker();
   if (!worker) {
     const pipe = await ensureNerLoaded(model);
-    if (!pipe) return [];
+    // No model, no names checked: fail the run rather than return nothing.
+    if (!pipe) throw new Error('The name-detection model could not be loaded. Nothing was released. Try again.');
     return nerOnText(pipe, input, { onProgress, model });
   }
   return new Promise<Span[]>((resolve, reject) => {

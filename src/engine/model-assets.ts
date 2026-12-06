@@ -139,7 +139,9 @@ export async function prepareModelFile(
   if (modelCache) {
     try {
       await modelCache.put(fileUrl, new Response(blob, { headers: { 'Content-Length': String(blob.size), [SHA_HEADER]: expected } }));
-      where = 'browser-cache';
+      // Only count it as stored once it can be read back.
+      const back = await modelCache.match(fileUrl);
+      if (back && back.headers.get(SHA_HEADER) === expected) where = 'browser-cache';
     } catch {
       /* quota: keep it for this tab only */
     }

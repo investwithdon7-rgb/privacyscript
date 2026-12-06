@@ -88,9 +88,15 @@ ctx.onmessage = async (e: MessageEvent) => {
   let pipe;
   try {
     pipe = await pipeline(model);
-  } catch {
-    // Model unavailable (e.g. offline on first use): rules still run.
-    ctx.postMessage({ type: 'result', id, spans: [] });
+  } catch (e) {
+    // Model unavailable: this run FAILS. Returning no names here let a file
+    // be cleaned by the rules alone when a later run (the final check) loaded
+    // the model and cleared the error. The page stops and nothing is released.
+    ctx.postMessage({
+      type: 'error',
+      id,
+      message: `The name-detection model could not be loaded (${(e as Error)?.message ?? 'unknown error'}). Nothing was released. Try again.`,
+    });
     return;
   }
   try {
