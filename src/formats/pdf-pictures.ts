@@ -94,11 +94,14 @@ async function readPage(
       try {
         if (!hasInk(ctx, canvas.width, canvas.height)) return { hadInk: false };
         const all = (await recognise(canvas)).filter((w) => /[\p{L}\p{N}]/u.test(w.text));
-        const words = all.filter((w) => w.confidence >= 40);
-        // Lines and shapes give no words at all (fine). Garbled, barely
-        // readable words mean text that could not be checked properly.
-        const weak = all.filter((w) => w.confidence < 60).length;
-        const uncertain = weak >= 3 && weak / all.length > 1 / 3;
+        // Low-confidence words stay in the text (a misread name is still
+        // checked by detection and offered for review); only one-character
+        // noise is dropped.
+        const words = all.filter((w) => w.confidence >= 40 || w.text.replace(/[^\p{L}\p{N}]/gu, '').length >= 2);
+        // Any word of 3+ letters or digits that OCR could not read well, even
+        // a single one (a faint name in a stamp), means the automatic checks
+        // cannot vouch for this page: a person has to look at it.
+        const uncertain = all.some((w) => w.confidence < 60 && w.text.replace(/[^\p{L}\p{N}]/gu, '').length >= 3);
         if (!words.length) return { hadInk: true, uncertain };
         return {
           hadInk: true,
