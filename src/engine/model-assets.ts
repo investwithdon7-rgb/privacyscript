@@ -14,8 +14,26 @@
  * custom-cache hook.
  */
 
+import manifestJson from '../../models/manifest.json';
+
 const MODEL_CACHE = 'transformers-cache';
 const PARTS_CACHE = 'privacyscript-model-parts';
+/** Each stored file carries the SHA-256 it was verified against. */
+const SHA_HEADER = 'X-PrivacyScript-SHA256';
+
+interface ManifestModel {
+  id: string;
+  revision: string;
+  files: Array<{ path: string; sha256: string }>;
+}
+const MODELS = (manifestJson as { models: ManifestModel[] }).models;
+
+/** Folder of a model on this site: its id plus the pinned revision. */
+export function modelDir(id: string): string {
+  const m = MODELS.find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown model ${id}`);
+  return `${id}@${m.revision.slice(0, 12)}`;
+}
 
 export interface PartsManifest {
   size: number;
@@ -64,12 +82,22 @@ export async function prepareModelFile(
   signal?: AbortSignal
 ): Promise<'browser-cache' | 'memory'> {
   const modelCache = await openCache(MODEL_CACHE);
-  if (modelCache && (await modelCache.match(fileUrl))) return 'browser-cache';
+  const expected = expectedSha(fileUrl);
+  if (modelCache) {
+    const hit = await modelCache.match(fileUrl);
+    // Only a copy verified against this release's pinned hash is used; an
+    // older or unverified copy is removed and the file assembled again.
+    if (hit && hit.headers.get(SHA_HEADER) === expected) return 'browser-cache';
+    if (hit) await modelCache.delete(fileUrl);
+  }
   if (memory.has(fileUrl)) return 'memory';
 
   const res = await fetch(fileUrl + '.parts.json', { signal });
   if (!res.ok) throw new Error('The name-detection model could not be loaded from this site.');
   const manifest = (await res.json()) as PartsManifest;
+  if (manifest.sha256 !== expected) {
+    throw new Error('The name-detection model on this site does not match this version of PrivacyScript, so it was not used. Reload the page and try again.');
+  }
   const dir = fileUrl.slice(0, fileUrl.lastIndexOf('/') + 1);
   const partsCache = await openCache(PARTS_CACHE);
 
@@ -110,7 +138,7 @@ export async function prepareModelFile(
   let where: 'browser-cache' | 'memory' = 'memory';
   if (modelCache) {
     try {
-      await modelCache.put(fileUrl, new Response(blob, { headers: { 'Content-Length': String(blob.size) } }));
+      await modelCache.put(fileUrl, new Response(blob, { headers: { 'Content-Length': String(blob.size), [SHA_HEADER]: expected } }));
       where = 'browser-cache';
     } catch {
       /* quota: keep it for this tab only */
@@ -121,4 +149,51 @@ export async function prepareModelFile(
     for (const p of manifest.parts) await partsCache.delete(dir + p.name).catch(() => false);
   }
   return where;
+}
+
+/** The pinned SHA-256 of a model file, from its URL (".../<id>@<rev>/<path>"). */
+function expectedSha(fileUrl: string): string {
+  for (const m of MODELS) {
+    const dir = `/${modelDir(m.id)}/`;
+    const at = fileUrl.indexOf(dir);
+    if (at < 0) continue;
+    const f = m.files.find((x) => x.path === fileUrl.slice(at + dir.length));
+    if (f) return f.sha256;
+  }
+  throw new Error('This model file is not in the pinned list, so it was not used.');
+}
+
+/**
+ * The small files of a model (config, tokenizer): fetched from this site,
+ * checked against their pinned SHA-256 and stored where Transformers.js reads
+ * them, so it never reads an unverified or older copy.
+ */
+export async function prepareSmallModelFiles(
+  baseUrl: string,
+  id: string,
+  where: 'browser-cache' | 'memory',
+  signal?: AbortSignal
+): Promise<void> {
+  const m = MODELS.find((x) => x.id === id);
+  if (!m) throw new Error(`Unknown model ${id}`);
+  const cache = where === 'browser-cache' ? await openCache(MODEL_CACHE) : null;
+  for (const f of m.files.filter((x) => !x.path.endsWith('.onnx'))) {
+    const url = `${baseUrl}${modelDir(id)}/${f.path}`;
+    if (cache) {
+      const hit = await cache.match(url);
+      if (hit && hit.headers.get(SHA_HEADER) === f.sha256) continue;
+      if (hit) await cache.delete(url);
+    } else if (memory.has(url)) continue;
+    const r = await fetch(url, { signal, cache: 'no-store' });
+    if (!r.ok) throw new Error('Part of the name-detection model could not be loaded from this site. Try again.');
+    const buf = await r.arrayBuffer();
+    if ((await sha256Hex(buf)) !== f.sha256) {
+      throw new Error('Part of the name-detection model did not match its checksum, so it was not used. Try again.');
+    }
+    if (cache) {
+      await cache.put(url, new Response(buf, { headers: { 'Content-Type': 'application/json', [SHA_HEADER]: f.sha256 } }));
+    } else {
+      memory.set(url, new Blob([buf]));
+    }
+  }
 }

@@ -6,7 +6,7 @@
  *   1. downloads any missing file from that exact revision into .cache/models
  *      (build time only; the browser never contacts Hugging Face),
  *   2. verifies its SHA-256 against the manifest (stops the build if wrong),
- *   3. copies small files to public/models/<id>/ and splits each .onnx into
+ *   3. copies small files to public/models/<id>@<revision>/ and splits each .onnx into
  *      parts under 25 MiB (Cloudflare's per-file limit) with a
  *      <file>.parts.json listing each part's SHA-256.
  * The browser reassembles and checks the parts once (src/engine/model-assets.ts).
@@ -40,6 +40,8 @@ async function fetchFile(id, rev, file, dest) {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST, 'utf8'));
   let changed = false;
   for (const m of manifest.models) {
+    // Folders of earlier layouts (no revision in the name) are removed.
+    fs.rmSync(path.join(OUT, m.id), { recursive: true, force: true });
     for (const f of m.files) {
       const cached = path.join(CACHE, m.id, m.revision, f.path);
       let buf = fs.existsSync(cached) ? fs.readFileSync(cached) : null;
@@ -55,7 +57,9 @@ async function fetchFile(id, rev, file, dest) {
         fs.rmSync(cached, { force: true });
         throw new Error(`[prepare-models] SHA-256 mismatch for ${m.id} ${f.path}: got ${h}, manifest ${f.sha256}`);
       }
-      const dest = path.join(OUT, m.id, f.path);
+      // The folder carries the revision: a new release never reads an older
+      // copy a browser cached under the same path.
+      const dest = path.join(OUT, `${m.id}@${m.revision.slice(0, 12)}`, f.path);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       if (f.path.endsWith('.onnx')) {
         const parts = [];
