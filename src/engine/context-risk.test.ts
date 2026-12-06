@@ -24,14 +24,21 @@ describe('document context flags', () => {
 });
 
 describe('context risk', () => {
-  it('requires removal of events, recruitment, linkage and place-with-other-details', () => {
+  it('blocks events and links to other records on their own', () => {
     expect(contextRisk(['event'], 0).mustRemove).toHaveLength(1);
-    expect(contextRisk(['recruitment'], 0).mustRemove).toHaveLength(1);
     expect(contextRisk(['linkage'], 0).mustRemove).toHaveLength(1);
-    expect(contextRisk(['geography'], 0).mustRemove).toHaveLength(0);
-    expect(contextRisk(['geography'], 1).mustRemove).toHaveLength(1);
+  });
+  it('warns, but does not block, an ordinary job, place, family or study detail on its own', () => {
+    for (const c of ['occupation', 'geography', 'family', 'recruitment'] as const) {
+      const r = contextRisk([c], 0);
+      expect(r.mustRemove).toEqual([]);
+      expect(r.reasons[0]).toMatch(/^Warning/);
+    }
+  });
+  it('blocks combinations that single someone out', () => {
     expect(contextRisk(['geography', 'family'], 0).mustRemove).toHaveLength(1);
-    expect(contextRisk(['occupation', 'family'], 0).mustRemove).toHaveLength(1);
-    expect(contextRisk(['family'], 0)).toMatchObject({ mustRemove: [] });
+    expect(contextRisk(['occupation', 'recruitment'], 0).mustRemove).toHaveLength(1);
+    expect(contextRisk(['geography'], 1).mustRemove).toHaveLength(1);
+    expect(contextRisk(['geography', 'family'], 0).reasons.every((r) => r.startsWith('Must'))).toBe(true);
   });
 });

@@ -46,9 +46,10 @@ export function ContextPassagesPanel({
       </div>
       <p className="text-sm text-[color:var(--color-muted)] mt-1">
         A sentence can point to one person without a name: a rare job, an unusual event, where they live, their family,
-        how they joined a study, or a reference to other letters about them. Remove each one that is not needed. Some
-        kept sentences (an unusual event, study recruitment, a reference to other records, a place together with
-        other details) stop the file being released as anonymised.
+        how they joined a study, or a reference to other letters about them. Remove each one that is not needed. Kept on
+        its own, an ordinary job, place, family or study detail is a warning. These stop the file being released as
+        anonymised: an unusual event or first/only case, a reference to other records, or two or more of these details
+        kept together.
       </p>
       <ul className="mt-3 space-y-2">
         {flags.map((f) => {

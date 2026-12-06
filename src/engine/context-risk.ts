@@ -5,8 +5,9 @@
  * or a reference that links this document to others about the same person.
  *
  * Each sentence that matches a cue is flagged for a person to keep or remove
- * (anonymise mode). Kept passages feed the risk assessment (risk.ts): some
- * categories must be removed or generalised before anonymised release.
+ * (anonymise mode). Kept passages feed the risk assessment: most are
+ * warnings; high-risk ones and risky combinations block anonymised release
+ * (contextRisk).
  *
  * Cues are deliberately broad and multilingual (en, de, es, fr, nl, it, pt).
  * They catch the phrasing, not the person: a flag is a prompt to read, not a
@@ -150,22 +151,32 @@ export function documentContextFlags(text: string): DocumentContextFlag[] {
 }
 
 /**
- * Categories kept by the user, and what must happen before anonymised
- * release. Unusual events, study recruitment details and links to other
- * records single a person out on their own; where someone lives does in
- * combination with any other kept detail.
+ * What kept passages mean for anonymised release. Two levels:
+ *
+ *  - Warnings: an ordinary job, place, family situation or study detail on
+ *    its own. Shown to the reviewer; release is not blocked.
+ *  - Mandatory (block until removed or generalised): an unusual event or a
+ *    first/only case, or a reference to other records about the person (both
+ *    identify on their own), and any COMBINATION of two or more of job,
+ *    place, family and study recruitment, or one of them together with a
+ *    kept quasi-identifier (institution, occupation, ethnicity, rare code).
  */
 export function contextRisk(kept: ContextCategory[], otherKeptQuasi: number): { reasons: string[]; mustRemove: string[] } {
   const set = new Set(kept);
   const reasons: string[] = [];
   const mustRemove: string[] = [];
-  for (const c of Array.from(set)) reasons.push(`Kept passage: ${CONTEXT_CATEGORY_TEXT[c].toLowerCase()}.`);
   if (set.has('event')) mustRemove.push('the passage about an unusual event or first/only case');
-  if (set.has('recruitment')) mustRemove.push('the passage about how the person joined a study');
   if (set.has('linkage')) mustRemove.push('the reference to other documents or records');
-  if (set.has('geography') && (set.size > 1 || otherKeptQuasi > 0)) {
-    mustRemove.push('the place, or the other details kept with it');
+  const ordinary = (['occupation', 'geography', 'family', 'recruitment'] as const).filter((c) => set.has(c));
+  const combined = ordinary.length + (otherKeptQuasi > 0 ? 1 : 0) >= 2 && ordinary.length > 0;
+  if (combined) {
+    mustRemove.push(
+      `one of the details kept together (${ordinary.map((c) => CONTEXT_CATEGORY_TEXT[c].toLowerCase()).join('; ')}${otherKeptQuasi > 0 ? '; other kept details' : ''})`
+    );
   }
-  if (set.has('occupation') && set.has('family')) mustRemove.push('the job or the family details');
+  for (const c of Array.from(set)) {
+    const blocking = c === 'event' || c === 'linkage' || (combined && (ordinary as readonly string[]).includes(c));
+    reasons.push(`${blocking ? 'Must be removed or generalised' : 'Warning'}: kept passage that ${CONTEXT_CATEGORY_TEXT[c].toLowerCase()}.`);
+  }
   return { reasons, mustRemove };
 }

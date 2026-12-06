@@ -348,7 +348,7 @@ export default function BatchPage() {
                 <p className="text-sm text-[color:var(--color-muted)] mt-1">
                   These sentences could point to one person without naming them. Automated checks can
                   miss this kind of detail, so skim the outputs before you share them.
-                  {state.mode === 'ANONYMISE' && ' Anonymised files only count as anonymous after a person has checked them like this. Some kept sentences (an unusual event, study recruitment, a reference to other records, a place with other details) hold a file back.'}
+                  {state.mode === 'ANONYMISE' && ' Anonymised files only count as anonymous after a person has checked them like this. Kept on their own, ordinary details are warnings; an unusual event, a reference to other records, or two or more details kept together hold a file back.'}
                 </p>
                 {allFlags.length === 0 ? (
                   <div className="text-sm mono text-[color:var(--color-muted)] mt-3">None found.</div>
