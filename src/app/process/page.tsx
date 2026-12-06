@@ -307,6 +307,7 @@ export default function ProcessPage() {
       render: () => (
         <UncertainDetectionsPanel
           spans={uncertainForReview}
+          text={s.originalText ?? undefined}
           decisions={s.uncertainSpanDecisions}
           onDecide={handleUncertainDecide}
           onConfirmAll={() => {

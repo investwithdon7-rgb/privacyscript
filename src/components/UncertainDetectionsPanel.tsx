@@ -4,6 +4,8 @@ import type { Span } from '@/engine/detect';
 
 interface UncertainDetectionsPanelProps {
   spans: Span[];
+  /** The document text, to show where each word appears. */
+  text?: string;
   decisions: Record<string, boolean>;
   onDecide: (key: string, confirmed: boolean) => void;
   onConfirmAll: () => void;
@@ -19,13 +21,52 @@ const LABEL_COLOURS: Record<string, string> = {
   INSTITUTION: '#9333EA',
 };
 
+/** Up to three places a word appears, with the word marked. */
+function Contexts({ text, spans }: { text: string; spans: Span[] }) {
+  return (
+    <div className="mt-1 space-y-0.5">
+      {spans.slice(0, 3).map((s) => {
+        const a = Math.max(0, s.start - 40);
+        const b = Math.min(text.length, s.end + 40);
+        return (
+          <div key={s.start} className="text-xs text-[color:var(--color-muted)] truncate">
+            {a > 0 ? '…' : ''}
+            {text.slice(a, s.start).replace(/\s+/g, ' ')}
+            <mark style={{ background: 'rgba(79,70,229,0.35)', color: 'white', borderRadius: 3, padding: '0 2px' }}>
+              {text.slice(s.start, s.end)}
+            </mark>
+            {text.slice(s.end, b).replace(/\s+/g, ' ')}
+            {b < text.length ? '…' : ''}
+          </div>
+        );
+      })}
+      {spans.length > 3 && <div className="text-xs text-[color:var(--color-muted)]">and {spans.length - 3} more places</div>}
+    </div>
+  );
+}
+
 export function UncertainDetectionsPanel({
-  spans,
+  spans: allSpans,
+  text,
   decisions,
   onDecide,
   onConfirmAll,
 }: UncertainDetectionsPanelProps) {
-  if (spans.length === 0) return null;
+  if (allSpans.length === 0) return null;
+
+  // The same word found in several places is one decision.
+  const groups = new Map<string, Span[]>();
+  for (const sp of allSpans) {
+    const k = `${sp.label}:${sp.text.trim().toLowerCase()}`;
+    groups.set(k, [...(groups.get(k) ?? []), sp]);
+  }
+  const spans = Array.from(groups.values()).map((g) => g[0]);
+  const members = (s: Span) => groups.get(`${s.label}:${s.text.trim().toLowerCase()}`) ?? [s];
+  const decideGroup = (s: Span, v: boolean) => members(s).forEach((m) => onDecide(spanKey(m), v));
+  const nextUndecided = () => {
+    const first = spans.find((s) => decisions[spanKey(s)] === undefined);
+    if (first) document.getElementById(`uncertain-${spanKey(first)}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
 
   const undecided = spans.filter((s) => decisions[spanKey(s)] === undefined);
   const confirmed = spans.filter((s) => decisions[spanKey(s)] === true);
@@ -56,7 +97,7 @@ export function UncertainDetectionsPanel({
           const labelColour = LABEL_COLOURS[s.label] ?? '#64748B';
 
           return (
-            <li key={key} className="py-4" style={{ opacity: decision === undefined ? 1 : 0.75 }}>
+            <li key={key} id={`uncertain-${key}`} className="py-4" style={{ opacity: decision === undefined ? 1 : 0.75 }}>
               <div className="flex items-start gap-4">
                 {/* Text snippet */}
                 <div className="flex-1 min-w-0">
@@ -73,12 +114,17 @@ export function UncertainDetectionsPanel({
                     >
                       &ldquo;{s.text}&rdquo;
                     </span>
+                    {members(s).length > 1 && (
+                      <span className="mono text-xs text-[color:var(--color-muted)]">appears {members(s).length} times</span>
+                    )}
                     {decision !== undefined && (
                       <span className="mono text-xs text-[color:var(--color-muted)]">
                         {decision ? 'will be redacted' : 'stays as-is'}
                       </span>
                     )}
                   </div>
+
+                  {text ? <Contexts text={text} spans={members(s)} /> : null}
 
                   {/* Confidence bar */}
                   <div className="mt-2 flex items-center gap-2">
@@ -101,7 +147,7 @@ export function UncertainDetectionsPanel({
                 <div className="flex gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => onDecide(key, true)}
+                    onClick={() => decideGroup(s, true)}
                     aria-pressed={decision === true}
                     className="px-3 py-1.5 rounded-full text-xs font-semibold border transition-all"
                     style={
@@ -114,7 +160,7 @@ export function UncertainDetectionsPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onDecide(key, false)}
+                    onClick={() => decideGroup(s, false)}
                     aria-pressed={decision === false}
                     className="px-3 py-1.5 rounded-full text-xs font-semibold border transition-all"
                     style={
@@ -135,11 +181,16 @@ export function UncertainDetectionsPanel({
       <div className="flex items-center justify-between flex-wrap gap-3 pt-2">
         <button
           type="button"
-          onClick={() => spans.forEach((s) => onDecide(spanKey(s), true))}
+          onClick={() => allSpans.forEach((s) => onDecide(spanKey(s), true))}
           className="text-sm text-[color:var(--color-muted)] hover:text-white transition-colors"
         >
           Redact all of these
         </button>
+        {undecided.length > 1 && (
+          <button type="button" onClick={nextUndecided} className="btn-secondary text-sm">
+            Next undecided ↓
+          </button>
+        )}
         <button
           type="button"
           onClick={onConfirmAll}
