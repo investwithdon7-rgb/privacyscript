@@ -29,6 +29,21 @@ async function letterDoc(lang, pages) {
 }
 for (const lang of Object.keys(letters)) writeFileSync(join(D, `letter-${lang}.pdf`), await letterDoc(lang, 1));
 for (const n of [10, 50, 100]) writeFileSync(join(D, `pages-${n}.pdf`), await letterDoc('en', n));
+// Context that identifies without a name (anonymise mode must flag each line).
+{
+  const doc = await PDFDocument.create();
+  const f = await doc.embedFont(StandardFonts.TimesRoman);
+  const page = doc.addPage([595, 842]);
+  ['CLINIC LETTER', 'Patient: Zqxwarden Plumtree, NHS number: 943 476 5919',
+    'He was the first reported case of this variant in the region.',
+    'He works as a lighthouse keeper on a small island.',
+    'He is a widowed father of seven.',
+    'He was recruited from the memory clinic for the trial.',
+    'See our letter of 3 March and the previous admission report.',
+    'Diagnosis: type 2 diabetes mellitus. Metformin 500 mg twice daily.']
+    .forEach((t, i) => page.drawText(t, { x: 60, y: 780 - i * 22, size: 12, font: f }));
+  writeFileSync(join(D, 'letter-context.pdf'), await doc.save());
+}
 {
   // Hybrid: picture with text, a table, a rotated page, a 6 pt line, a form
   // field, an attachment, metadata, and a scanned page inside a typed PDF.
