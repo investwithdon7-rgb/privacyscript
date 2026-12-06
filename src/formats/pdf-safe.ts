@@ -899,9 +899,12 @@ export async function readBackFinalPdf(
         if (stillReadable(r.m.original, normaliseForMatch(near.map((w) => w.text).join(' ')), r.m.replacement)) boxLeaks++;
       }
 
-      // 2 + 3. Outside the boxes. Not counted as outside: words a box partly
-      // covers (OCR reads a clipped fragment of a neighbour), our own codes
-      // and labels, and fragments too short to identify anyone.
+      // 2 + 3. Everything outside the boxes is checked, including words a box
+      // partly covers (a clipped fragment is still read: boxing it extends the
+      // cover) and one-letter pieces (rules need them to see a whole number).
+      // The only words left out are our own codes, and only where they touch
+      // a box (the code drawn in it spilling over): text away from every box
+      // is never assumed to be ours, whatever it looks like.
       const overlapShare = (b: { x0: number; y0: number; x1: number; y1: number }) => {
         const area = Math.max(1, (b.x1 - b.x0) * (b.y1 - b.y0));
         let covered = 0;
@@ -912,12 +915,7 @@ export async function readBackFinalPdf(
         }
         return covered / area;
       };
-      // Only our bracketed codes ("[NAME-3F7A91B2]", "[REMOVED]" or pieces of
-      // them), never plain capitals: an all-caps name must still be checked.
-      const ownToken = (t: string) => /\[REMOVED\]?|^REMOVED\]$|^\[[A-Z_]{3,}|^[A-Z_]{3,}-[0-9A-F]{4,}\]?/.test(t.trim());
-      const outside = words.filter(
-        (w) => !inBox(w.bbox) && overlapShare(w.bbox) < 0.3 && !ownToken(w.text) && normaliseForMatch(w.text).length >= 2
-      );
+      const outside = words.filter((w) => !inBox(w.bbox) && !(overlapShare(w.bbox) > 0 && isOwnToken(w.text)));
       const flag = (ws: typeof outside, why: string) => {
         for (const w of ws) {
           residual.push({ pageIndex: n - 1, box: padBox(w.bbox), dpi: sc * 72, replacement: '[REMOVED]', original: w.text, why });
@@ -926,7 +924,15 @@ export async function readBackFinalPdf(
       };
       for (const w of outside) {
         const nw = normaliseForMatch(w.text);
-        if (removedWords.has(nw) && !allowed.has(nw)) flag([w], 'removed word');
+        if (allowed.has(nw)) continue;
+        if (removedWords.has(nw)) flag([w], 'removed word');
+        // The same word with an OCR slip or two ("Zqxwardettc"): OCR of small
+        // or faint print rarely reads a removed name exactly the same twice.
+        else if (!keptWords.has(nw) && [...removedWords].some((r) => nearlySame(nw, r))) flag([w], 'removed word (OCR spelling)');
+        // A clipped piece of a removed word beside its box ("Plumtr").
+        else if (nw.length >= 3 && overlapShare(w.bbox) > 0 && [...removedWords].some((r) => r.includes(nw))) {
+          flag([w], 'part of a removed word');
+        }
       }
       if (opts.findIdentifiers) {
         let text = '';
@@ -955,6 +961,39 @@ export async function readBackFinalPdf(
     return true;
   });
   return { boxLeaks, residual: unique };
+}
+
+/**
+ * Two words that differ only by OCR slips: at most one edit for 5–8
+ * characters, two for longer words; never for numbers or short words.
+ */
+export function nearlySame(a: string, b: string): boolean {
+  if (a === b) return true;
+  const n = Math.min(a.length, b.length);
+  if (n < 5 || /^\d+$/.test(a) || /^\d+$/.test(b)) return false;
+  const max = n >= 9 ? 2 : 1;
+  if (Math.abs(a.length - b.length) > max) return false;
+  // Levenshtein distance with an early exit.
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      best = Math.min(best, cur[j]);
+    }
+    if (best > max) return false;
+    prev = cur;
+  }
+  return prev[b.length] <= max;
+}
+
+/**
+ * Our bracketed codes ("[NAME-3F7A91B2]", "[REMOVED]") or pieces of them, as
+ * OCR reads them. Never plain capitals: an all-caps name must still be checked.
+ */
+export function isOwnToken(t: string): boolean {
+  return /\[REMOVED\]?|^REMOVED\]$|^\[[A-Z_]{3,}|^[A-Z_]{3,}-[0-9A-F]{4,}\]?/.test(t.trim());
 }
 
 function padBox(b: { x0: number; y0: number; x1: number; y1: number }) {

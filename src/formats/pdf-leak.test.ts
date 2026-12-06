@@ -285,3 +285,23 @@ describe('text layer for partly removed OCR words', () => {
     expect(runs.map((r) => r.text)).toEqual(['DNI', '[X-1]', 'ok']);
   });
 });
+
+describe('read-back word matching', () => {
+  it('treats OCR slips of a removed word as the same word, never numbers or short words', async () => {
+    const { nearlySame } = await import('@/formats/pdf-safe');
+    expect(nearlySame('zqxwardette', 'zqxwardettc')).toBe(true);
+    expect(nearlySame('zqxwardette', 'zgxwardete')).toBe(true);
+    expect(nearlySame('plumtree', 'plumtrec')).toBe(true);
+    expect(nearlySame('plumtree', 'plumbing')).toBe(false);
+    expect(nearlySame('anna', 'anne')).toBe(false);
+    expect(nearlySame('123456', '123457')).toBe(false);
+  });
+
+  it('only counts bracketed codes as our own, never plain capitals', async () => {
+    const { isOwnToken } = await import('@/formats/pdf-safe');
+    expect(isOwnToken('[NAME-3F7A91B2]')).toBe(true);
+    expect(isOwnToken('[REMOVED]')).toBe(true);
+    expect(isOwnToken('SMITH')).toBe(false);
+    expect(isOwnToken('Zqxwardette')).toBe(false);
+  });
+});
