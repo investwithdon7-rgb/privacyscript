@@ -271,26 +271,30 @@ export async function loadNerPipeline(
   // next to the webpack chunk URL (/_next/static/chunks/…wasm) which 404s.
   tx.env.backends.onnx.wasm.wasmPaths = `${BASE_PATH}/wasm/`;
 
-  // Threads need cross-origin isolation (COOP/COEP, sent in production by
-  // public/_headers; the model download is a CORS fetch, so it still works).
-  // Leave one core for the page. Without isolation: one thread.
-  const isolated = typeof self !== 'undefined' && (self as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
-  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency ?? 1 : 1;
-  tx.env.backends.onnx.wasm.numThreads = isolated ? Math.max(1, Math.min(4, cores - 1)) : 1;
+  // One thread. The runtime's helper threads are started from blob: scripts
+  // inside this worker; they fail there (blocked by the CSP's script-src, and
+  // with it allowed, by the runtime itself: "S.replace is not a function").
+  // Each failure surfaced as a worker error, which restarted the worker and
+  // could loop until the tab ran out of resources. Single-threaded is what
+  // actually ran before; now it is explicit and error-free.
+  tx.env.backends.onnx.wasm.numThreads = 1;
 
   const inBrowser =
     typeof self !== 'undefined' &&
     (typeof (self as { document?: unknown }).document !== 'undefined' ||
       typeof (self as { importScripts?: unknown }).importScripts === 'function');
+  let modelPathId = NER_MODELS[key].id;
   if (inBrowser) {
     // Browser (page or worker): models come only from this site
     // (public/models/, prepared and hash-pinned at build time). The large
     // .onnx file is fetched as verified parts and assembled once.
-    const { prepareModelFile, memoryCache } = await import('@/engine/model-assets');
+    const { prepareModelFile, prepareSmallModelFiles, memoryCache, modelDir } = await import('@/engine/model-assets');
     const base = `${BASE_PATH}/models/`;
-    const where = await prepareModelFile(`${base}${NER_MODELS[key].id}/onnx/model_quantized.onnx`, (pct) =>
+    const where = await prepareModelFile(`${base}${modelDir(NER_MODELS[key].id)}/onnx/model_quantized.onnx`, (pct) =>
       onProgress?.(pct, 'Loading model…')
     );
+    await prepareSmallModelFiles(base, NER_MODELS[key].id, where);
+    modelPathId = modelDir(NER_MODELS[key].id);
     tx.env.allowRemoteModels = false;
     tx.env.allowLocalModels = true;
     tx.env.localModelPath = base;
@@ -301,7 +305,7 @@ export async function loadNerPipeline(
     // Node (benchmarks, local tests): file cache under env.cacheDir.
     tx.env.allowLocalModels = false;
   }
-  const pipeline = await tx.pipeline('token-classification', NER_MODELS[key].id, {
+  const pipeline = await tx.pipeline('token-classification', modelPathId, {
     quantized: true,
     progress_callback: (p: { progress?: number; status?: string }) => {
       if (typeof p.progress === 'number') {
@@ -605,8 +609,9 @@ function failAllPending(err: Error): void {
 function getNerWorker(): Worker | null {
   if (nerWorker !== undefined) return nerWorker;
   try {
-    nerWorker = new Worker(new URL('../workers/ner.worker.ts', import.meta.url));
-    nerWorker.onmessage = (e: MessageEvent<WorkerMessage>) => {
+    const w = new Worker(new URL('../workers/ner.worker.ts', import.meta.url));
+    nerWorker = w;
+    w.onmessage = (e: MessageEvent<WorkerMessage>) => {
       const m = e.data;
       if (m.type === 'status') {
         setStatus(m.patch);
@@ -622,11 +627,13 @@ function getNerWorker(): Worker | null {
         else p.reject(new Error(m.message));
       }
     };
-    nerWorker.onerror = (ev: ErrorEvent) => {
+    w.onerror = (ev: ErrorEvent) => {
+      // A late error from a worker already replaced must never stop the new one.
+      if (nerWorker !== w) return;
       console.error('Name-detection worker stopped:', ev?.message ?? 'unknown error');
       // The worker died (out of memory, a crash). Start a fresh one next time
       // (runOneModel retries once); the model reloads from the browser cache.
-      nerWorker?.terminate();
+      w.terminate();
       nerWorker = undefined;
       failAllPending(new WorkerDiedError());
     };
