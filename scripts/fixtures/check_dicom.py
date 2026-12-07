@@ -12,25 +12,43 @@ CANARIES = ['Zqxframe', 'Plumtree', '943 476 5919', '9434765919', '4471902', '14
 LONG = {'OB', 'OW', 'SQ', 'UN', 'UT', 'OF', 'OD', 'OL', 'UC', 'UR'}
 
 
-def walk(b, i, end, out):
+def walk(b, i, end, out, stop_at_delim=False):
+    """Explicit VR little endian; handles undefined-length sequences and items."""
     while i < end:
         g, e = struct.unpack_from('<HH', b, i)
+        if g == 0xFFFE:  # item / delimiters (no VR)
+            ln = struct.unpack_from('<I', b, i + 4)[0]
+            if e in (0xE00D, 0xE0DD):
+                return i + 8
+            if ln == 0xFFFFFFFF:
+                i = walk(b, i + 8, end, out, True)
+            else:
+                walk(b, i + 8, i + 8 + ln, out)
+                i = i + 8 + ln
+            continue
         vr = b[i + 4:i + 6].decode('ascii', 'replace')
         if vr in LONG:
             ln = struct.unpack_from('<I', b, i + 8)[0]; v = i + 12
         else:
             ln = struct.unpack_from('<H', b, i + 6)[0]; v = i + 8
         if ln == 0xFFFFFFFF:
-            raise SystemExit('undefined length not supported by this checker')
-        out.append(((g, e), vr, b[v:v + ln]))
+            if vr != 'SQ':
+                raise SystemExit('encapsulated pixel data not supported by this checker')
+            i = walk(b, v, end, out, True)
+            continue
+        if vr != 'SQ':
+            out.append(((g, e), vr, b[v:v + ln]))
+        else:
+            walk(b, v, v + ln, out)
         i = v + ln
-    return out
+    return i
 
 
 def main(path):
     b = open(path, 'rb').read()
     assert b[128:132] == b'DICM'
-    els = walk(b, 132, len(b), [])
+    els = []
+    walk(b, 132, len(b), els)
     get = lambda g, e: next((v for (t, vr, v) in els if t == (g, e)), None)
     problems = []
     for (t, vr, v) in els:

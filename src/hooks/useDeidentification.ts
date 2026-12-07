@@ -107,6 +107,35 @@ function buildForcedSpans(
 }
 
 /**
+ * Burned-in text often repeats the patient's name in another order or only
+ * in part ("Zqxframe Plumtree" for PN "Plumtree^Zqxframe"). Every part of
+ * every person-name header value (2+ letters) is hidden wherever it appears
+ * in the text read from the pixels.
+ */
+function burnedNameParts(dicom: DicomWithOcr, values: string[]): Span[] {
+  const parts = new Set<string>();
+  for (const l of dicom.leaves) {
+    if (l.label !== 'NAME') continue;
+    for (const p of l.value.split(/[\^=\s,]+/)) if (/\p{L}{2,}/u.test(p) && p.length >= 2) parts.add(p.toLowerCase());
+  }
+  if (parts.size === 0) return [];
+  const spans: Span[] = [];
+  let offset = 0;
+  values.forEach((v, i) => {
+    if (i >= dicom.leaves.length) {
+      // An OCR line: find each name part as a whole word.
+      for (const m of v.matchAll(/\p{L}[\p{L}'-]*/gu)) {
+        if (!parts.has(m[0].toLowerCase()) || m.index === undefined) continue;
+        const start = offset + m.index;
+        spans.push({ start, end: start + m[0].length, text: m[0], label: 'NAME', category: 'HIPAA', source: 'rule', confidence: 1 });
+      }
+    }
+    offset += v.length + LEAF_DELIM.length;
+  });
+  return spans;
+}
+
+/**
  * Run the ingest + detect stages for a staged file. Pipeline is split here so
  * the user can review quasi-identifiers on Screen 2 before stages 3-6 run.
  */
@@ -327,6 +356,7 @@ export async function ingestAndDetect(file: File): Promise<void> {
         const values = [...dicom.leaves.map((l) => l.value), ...dicom.ocrLines.map((l) => l.text)];
         text = values.join(LEAF_DELIM);
         forcedSpans = buildForcedSpans(leafInfo, values, (i) => dicom.leaves[i]?.label ?? null);
+        forcedSpans = [...forcedSpans, ...burnedNameParts(dicom, values)];
         break;
       }
       case 'IMAGE': {
