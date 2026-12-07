@@ -29,6 +29,22 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    return env.ASSETS.fetch(new Request(url.toString(), request));
+    // The asset store answers "@" in a path (versioned model folders such as
+    // name-model@c2a4dbf593c5/) with a redirect to its "%40" spelling. That
+    // redirect is relative to the unprefixed store and would lose
+    // /privacyscript, so ask for the canonical spelling directly.
+    url.pathname = url.pathname.replace(/@/g, '%40');
+
+    const res = await env.ASSETS.fetch(new Request(url.toString(), request));
+
+    // Any other redirect from the asset store (trailing slashes, canonical
+    // names) points into the unprefixed store: put the prefix back.
+    const loc = res.headers.get('Location');
+    if (res.status >= 300 && res.status < 400 && loc && loc.startsWith('/') && !loc.startsWith('//') && !loc.startsWith('/privacyscript/')) {
+      const headers = new Headers(res.headers);
+      headers.set('Location', '/privacyscript' + loc);
+      return new Response(null, { status: res.status, headers });
+    }
+    return res;
   },
 };
