@@ -5,7 +5,7 @@
   "description": "PrivacyScript by TekDruid \u2014 client-side health record de-identification.",
   "scripts": {
     "dev": "node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js && next dev",
-    "build": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\" && node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js && next build && node scripts/write-precache.js && node scripts/check-chunks.js",
+    "build": "node -e \"require('fs').rmSync('.next',{recursive:true,force:true})\" && node scripts/copy-pdf-worker.js && node scripts/copy-ort-wasm.js && node scripts/copy-tesseract-assets.js && node scripts/prepare-models.js && next build && node scripts/write-precache.js && node scripts/check-chunks.js && node scripts/privacy-guard.js build",
     "start": "next start",
     "lint": "next lint",
     "test": "vitest run",

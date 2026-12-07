@@ -22,14 +22,10 @@ marketing/
 .leak-harness.cjs
 
 # Real (non-synthetic) test material: never commit
-PH records/Testing Zoom Meeting.txt
-PH records/*.vtt
 *.local.test.ts
-PH records/sample-surveys/
 
 # Small face detector (1.2 MB) ships with the app
 !public/models/ultraface-rfb-320.onnx
-PH records/Sample * German.txt
 
 # Third-party benchmark datasets (downloaded locally, never committed or shipped)
 benchmark-data/
@@ -37,3 +33,10 @@ benchmark-data/
 
 # Name models: prepared at build time from models/manifest.json (pinned hashes)
 public/models/*/
+
+# Private sample records (some are real people): never committed. Approved
+# synthetic fixtures live in fixtures/synthetic/. Enforced by .githooks/pre-commit
+# and scripts/check-build-privacy.js.
+PH records/
+PH records.zip
+.private-terms.txt

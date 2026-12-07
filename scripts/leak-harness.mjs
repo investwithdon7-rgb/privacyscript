@@ -1,6 +1,6 @@
 /**
  * Leak harness: runs the regex detection + replacement + validation pipeline
- * against the synthetic records in "PH records" and reports any original
+ * against the synthetic records in fixtures/synthetic and reports any original
  * identifier that survives into the output. Regex-only (no NER in Node), so
  * it is the worst-case floor for the engine.
  *
@@ -50,7 +50,8 @@ async function pdfText(file) {
 
 const mammoth = require(path.join(root, 'node_modules/mammoth'));
 
-const dir = path.join(root, 'PH records');
+// Private real samples can be checked locally with RECORDS_DIR="PH records" (never committed).
+const dir = process.env.RECORDS_DIR ? path.resolve(process.env.RECORDS_DIR) : path.join(root, 'fixtures', 'synthetic');
 const inputs = [
   {
     name: 'discharge_summary.pdf',

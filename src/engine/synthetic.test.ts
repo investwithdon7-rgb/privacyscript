@@ -1,5 +1,5 @@
 /**
- * Regression test against the synthetic record set in PH records/. These are
+ * Regression test against the synthetic record set in fixtures/synthetic/. These are
  * fabricated records that look like real clinical data and exercise the full
  * range of HIPAA 18 + EU identifiers + Orphanet rare-disease codes.
  *
@@ -28,7 +28,7 @@ if (typeof globalThis.crypto?.subtle === 'undefined') {
   (globalThis as { crypto: Crypto }).crypto = new Crypto();
 }
 
-const RECORDS_DIR = path.join(__dirname, '..', '..', 'PH records');
+const RECORDS_DIR = path.join(__dirname, '..', '..', 'fixtures', 'synthetic');
 const LEAF_DELIM = '';
 
 function loadFhir(): string {

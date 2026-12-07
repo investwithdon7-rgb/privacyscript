@@ -9,7 +9,7 @@ describe('detectFormat', () => {
     // JSON.parse threw on the cut-off preview and every bundle larger than
     // the window was silently processed as plain text.
     const full = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'PH records', 'fhir_patients_bundle.json'),
+      path.join(__dirname, '..', '..', 'fixtures', 'synthetic', 'fhir_patients_bundle.json'),
       'utf8'
     );
     expect(full.length).toBeGreaterThan(4096);
