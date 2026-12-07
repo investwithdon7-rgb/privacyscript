@@ -83,6 +83,7 @@ export async function prepareModelFile(
 ): Promise<'browser-cache' | 'memory'> {
   const modelCache = await openCache(MODEL_CACHE);
   const expected = expectedSha(fileUrl);
+  if (modelCache) await removeOldModelCopies(modelCache);
   if (modelCache) {
     const hit = await modelCache.match(fileUrl);
     // Only a copy verified against this release's pinned hash is used; an
@@ -197,5 +198,25 @@ export async function prepareSmallModelFiles(
     } else {
       memory.set(url, new Blob([buf]));
     }
+  }
+}
+
+let oldCopiesRemoved = false;
+/**
+ * Copies of models from earlier versions (other revisions, or the earlier
+ * download from the model host) are never used again: free their space once
+ * per tab.
+ */
+async function removeOldModelCopies(cache: Cache): Promise<void> {
+  if (oldCopiesRemoved) return;
+  oldCopiesRemoved = true;
+  const current = MODELS.map((m) => `/${modelDir(m.id)}/`);
+  try {
+    for (const req of await cache.keys()) {
+      const path = new URL(req.url).pathname;
+      if (!current.some((d) => path.includes(d))) await cache.delete(req);
+    }
+  } catch {
+    /* storage clean-up is best effort */
   }
 }
