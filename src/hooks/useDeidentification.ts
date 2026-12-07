@@ -112,7 +112,7 @@ function buildForcedSpans(
  * every person-name header value (2+ letters) is hidden wherever it appears
  * in the text read from the pixels.
  */
-function burnedNameParts(dicom: DicomWithOcr, values: string[]): Span[] {
+function burnedNameParts(dicom: DicomWithOcr, values: string[], nearlySame: (a: string, b: string) => boolean): Span[] {
   const parts = new Set<string>();
   for (const l of dicom.leaves) {
     if (l.label !== 'NAME') continue;
@@ -125,7 +125,9 @@ function burnedNameParts(dicom: DicomWithOcr, values: string[]): Span[] {
     if (i >= dicom.leaves.length) {
       // An OCR line: find each name part as a whole word.
       for (const m of v.matchAll(/\p{L}[\p{L}'-]*/gu)) {
-        if (!parts.has(m[0].toLowerCase()) || m.index === undefined) continue;
+        const w = m[0].toLowerCase();
+        // Exact, or with an OCR slip or two (pixel text is often misread).
+        if (m.index === undefined || !(parts.has(w) || [...parts].some((p) => nearlySame(w, p)))) continue;
         const start = offset + m.index;
         spans.push({ start, end: start + m[0].length, text: m[0], label: 'NAME', category: 'HIPAA', source: 'rule', confidence: 1 });
       }
@@ -356,7 +358,8 @@ export async function ingestAndDetect(file: File): Promise<void> {
         const values = [...dicom.leaves.map((l) => l.value), ...dicom.ocrLines.map((l) => l.text)];
         text = values.join(LEAF_DELIM);
         forcedSpans = buildForcedSpans(leafInfo, values, (i) => dicom.leaves[i]?.label ?? null);
-        forcedSpans = [...forcedSpans, ...burnedNameParts(dicom, values)];
+        const { nearlySame } = await import('@/formats/pdf-safe');
+        forcedSpans = [...forcedSpans, ...burnedNameParts(dicom, values, nearlySame)];
         break;
       }
       case 'IMAGE': {

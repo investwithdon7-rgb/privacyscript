@@ -126,9 +126,20 @@ describe('burned-in text lines', () => {
     const lines = groupOcrLines([w('SMITH', 2, 1), w('JOHN', 40, 1), w('LT', 2, 100), w('KIDNEY', 20, 100)]);
     // Lines start at 50 and 61 in the joined text; "SMITH JOHN" is redacted.
     const boxes = boxesForRedactions(lines, [50, 61], [{ start: 50, end: 60 }]);
-    expect(boxes).toEqual([
+    expect(boxes.slice(0, 2)).toEqual([
       { x0: 0, y0: -1, x1: 34, y1: 13 },
       { x0: 38, y0: -1, x1: 66, y1: 13 },
     ]);
+    // Plus the whole first line; the "LT KIDNEY" line is untouched.
+    expect(boxes).toHaveLength(3);
+    expect(boxes[2].y1).toBeLessThan(100);
+  });
+
+  it('blacks out the whole line, including words read too poorly to use', () => {
+    const faint = { ...w('ZQXNAME', 2, 1), confidence: 20 };
+    const lines = groupOcrLines([faint, w('PLUMTREE', 40, 1)]);
+    expect(lines[0].text).toBe('PLUMTREE');
+    const boxes = boxesForRedactions(lines, [0], [{ start: 0, end: 8 }]);
+    expect(Math.min(...boxes.map((b) => b.x0))).toBeLessThanOrEqual(2);
   });
 });

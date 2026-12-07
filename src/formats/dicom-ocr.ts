@@ -20,6 +20,13 @@ export interface OcrLine {
   text: string;
   /** Words with their character range inside `text`. */
   words: Array<OcrWord & { start: number; end: number }>;
+  /**
+   * The whole line on the picture, including words OCR read too poorly to
+   * use (below MIN_CONFIDENCE). Blacked out entirely when anything on the
+   * line is identifying: an unread word next to a name is often the rest
+   * of the name.
+   */
+  extent?: PixelBox;
 }
 
 /** Words below this confidence are noise (speckle, ultrasound texture). */
@@ -48,7 +55,25 @@ export function groupOcrLines(words: OcrWord[]): OcrLine[] {
     }
     return parts;
   });
+  const weak = words.filter((w) => w.text.trim() && w.confidence < MIN_CONFIDENCE);
   return split.map((r) => {
+    const h = r.reduce((n, w) => n + (w.bbox.y1 - w.bbox.y0), 0) / r.length;
+    const box = {
+      x0: Math.min(...r.map((w) => w.bbox.x0)),
+      y0: Math.min(...r.map((w) => w.bbox.y0)),
+      x1: Math.max(...r.map((w) => w.bbox.x1)),
+      y1: Math.max(...r.map((w) => w.bbox.y1)),
+    };
+    // Weak words on the same row, close to this line, belong to it.
+    for (const w of weak) {
+      const mid = (w.bbox.y0 + w.bbox.y1) / 2;
+      if (mid < box.y0 || mid > box.y1) continue;
+      if (w.bbox.x1 < box.x0 - 3 * h || w.bbox.x0 > box.x1 + 3 * h) continue;
+      box.x0 = Math.min(box.x0, w.bbox.x0);
+      box.x1 = Math.max(box.x1, w.bbox.x1);
+      box.y0 = Math.min(box.y0, w.bbox.y0);
+      box.y1 = Math.max(box.y1, w.bbox.y1);
+    }
     let text = '';
     const lineWords = r.map((w) => {
       if (text) text += ' ';
@@ -56,7 +81,7 @@ export function groupOcrLines(words: OcrWord[]): OcrLine[] {
       text += w.text.trim();
       return { ...w, text: w.text.trim(), start, end: text.length };
     });
-    return { text, words: lineWords };
+    return { text, words: lineWords, extent: box };
   });
 }
 
@@ -80,6 +105,13 @@ export function boxesForRedactions(
       if (ranges.some((r) => r.start < we && r.end > ws)) {
         boxes.push({ x0: w.bbox.x0 - pad, y0: w.bbox.y0 - pad, x1: w.bbox.x1 + pad, y1: w.bbox.y1 + pad });
       }
+    }
+    // Anything identifying on the line: the whole line goes, unread words too.
+    const hit = line.words.some((w) => ranges.some((r) => r.start < L + w.end && r.end > L + w.start));
+    if (hit && line.extent) {
+      const e = line.extent;
+      const lp = Math.max(pad, Math.round((e.y1 - e.y0) * 0.25));
+      boxes.push({ x0: e.x0 - lp, y0: e.y0 - lp, x1: e.x1 + lp, y1: e.y1 + lp });
     }
   });
   return boxes;
