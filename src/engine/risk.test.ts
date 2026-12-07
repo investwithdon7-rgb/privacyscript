@@ -100,6 +100,7 @@ describe('reviewer sign-off never overrides a mandatory check', () => {
       ['DICOM too many frames', { format: 'DICOM', parsedOriginal: { pixelCheck: 'too-many' } as never }],
       ['context sentence undecided', { contextFlags: [{ id: 0, start: 0, end: 5, text: 'x', reason: 'r', category: 'family' }], contextDecisions: {} }],
       ['final read-through not confirmed', { finalReviewAck: false }],
+      ['user marked text that cannot be placed', { unplaceableMark: 'x' }],
       ['must-remove detail kept', { risk: { ...risk, mustRemove: ['the passage about an unusual event or first/only case'], level: 'HIGH' } }],
     ];
     for (const [why, patch] of failing) {

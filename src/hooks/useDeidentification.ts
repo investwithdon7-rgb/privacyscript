@@ -724,7 +724,15 @@ export async function finalise(): Promise<void> {
 
   try {
     // New output: it must be read again before release.
-    updateSession({ error: null, stageIndex: 2, finalReviewAck: false });
+    // Every confirmation belongs to one output: a rebuilt file is checked again.
+    updateSession({
+      error: null,
+      stageIndex: 2,
+      finalReviewAck: false,
+      pictureReviewAck: false,
+      anonReview: null,
+      outputVersion: getSession().outputVersion + 1,
+    });
 
     // Stage 3: REPLACE
     let secret = s.secret;
@@ -1600,6 +1608,8 @@ export async function markMissed(value: string, rememberForSession: boolean): Pr
   const v = value.trim();
   const at = text.toLowerCase().indexOf(v.toLowerCase());
   if (at < 0) {
+    // Seen by the user but not placeable: this file cannot be cleaned safely here.
+    updateSession({ unplaceableMark: v, finalReviewAck: false });
     return `“${v}” was not found in the text we read from this file. If it is in a picture or handwriting we could not read, this file cannot be cleaned safely here: remove it at the source, or do not share the file.`;
   }
   const isNumberLike = /\d/.test(v) && !/\p{L}{3,}/u.test(v.replace(/\d+/g, ''));
@@ -1662,6 +1672,9 @@ export function releaseBlockReason(s = getSession()): string | null {
   }
   if (s.format === 'DICOM' && (s.parsedOriginal as DicomWithOcr | null)?.pixelCheck === 'unreadable') {
     return 'This image probably has names or dates burned into the picture, and its pixels could not be read here (for example JPEG 2000 or JPEG-LS compression). It cannot be released. Convert it to uncompressed DICOM, or remove the text with your imaging software first.';
+  }
+  if (s.unplaceableMark) {
+    return 'You marked text that could not be found in what was read from this file (for example in a picture or handwriting that could not be read), so it cannot be removed here. This file cannot be released. Remove it at the source.';
   }
   // Pictures (photos, DICOM) have their own look-at-the-picture confirmation.
   if (s.format !== 'IMAGE' && s.format !== 'DICOM' && !s.finalReviewAck) {

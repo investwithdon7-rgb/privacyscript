@@ -18,6 +18,10 @@ export default function ReviewPage() {
   const s = useSession();
   const [acknowledged, setAcknowledged] = useState(false);
   const [marking, setMarking] = useState(false);
+  // A rebuilt file needs every confirmation again (HIGH-risk tick included).
+  useEffect(() => {
+    setAcknowledged(false);
+  }, [s.outputVersion]);
 
   useEffect(() => {
     if (!s.risk && !s.error) router.replace('/');
@@ -223,6 +227,7 @@ export default function ReviewPage() {
             </div>
           ) : (
             <AnonymisationReview
+              key={`anon-${s.outputVersion}`}
               onChange={(rec) =>
                 updateSession({
                   anonReview: rec,
@@ -279,6 +284,7 @@ export default function ReviewPage() {
         {/* Final read-through of the cleaned document, in both modes */}
         {s.stageIndex >= 6 && !s.error && (s.validation?.passed ?? false) && s.format !== 'IMAGE' && s.format !== 'DICOM' ? (
           <FinalDocumentReview
+            key={`final-${s.outputVersion}`}
             text={s.replacement?.text ?? ''}
             pdfBytes={(s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED') ? s.deidentifiedBytes : null}
             acknowledged={s.finalReviewAck}

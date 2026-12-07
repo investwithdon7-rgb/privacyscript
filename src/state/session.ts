@@ -45,6 +45,10 @@ export interface SessionState {
   pictureReviewAck: boolean;
   /** A person read the whole cleaned document (FinalDocumentReview). */
   finalReviewAck: boolean;
+  /** Bumped on every rebuild: every confirmation is tied to one output. */
+  outputVersion: number;
+  /** The user marked text that could not be found to hide: the file is blocked. */
+  unplaceableMark: string | null;
   /** Passages that may identify someone by context (letters, reports, PDFs). */
   contextFlags: import('@/engine/context-risk').DocumentContextFlag[];
   /** flag id → decision; required for every flag before anonymised release. */
@@ -132,6 +136,8 @@ const INITIAL: SessionState = {
   pictureReviewPages: [],
   pictureReviewAck: false,
   finalReviewAck: false,
+  outputVersion: 0,
+  unplaceableMark: null,
   uncertainSpanDecisions: {},
   userAddedSpans: [],
   userDismissedSpanKeys: new Set(),
