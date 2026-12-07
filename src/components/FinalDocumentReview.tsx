@@ -57,8 +57,9 @@ export function FinalDocumentReview({
     };
   }, [pdfBytes]);
 
-  const isPdf = !!pdfBytes && pageCount > 0;
-  const allSeen = isPdf ? seen.size >= pageCount : scrolledToEnd;
+  // A PDF is always reviewed as pages; until they are counted nothing can be confirmed.
+  const isPdf = !!pdfBytes;
+  const allSeen = isPdf ? pageCount > 0 && seen.size >= pageCount : scrolledToEnd;
 
   useEffect(() => {
     // Short texts that need no scrolling count as read once shown.
@@ -93,7 +94,9 @@ export function FinalDocumentReview({
         the file.
       </p>
 
-      {isPdf ? (
+      {isPdf && pageCount === 0 ? (
+        <p className="mt-3 text-sm text-[color:var(--color-muted)]">Loading the cleaned pages…</p>
+      ) : isPdf ? (
         <div className="mt-3">
           <div className="flex items-center gap-3 text-sm">
             <button type="button" className="btn-secondary" onClick={() => go(page - 1)} disabled={page <= 1}>
