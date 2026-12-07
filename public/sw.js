@@ -11,7 +11,7 @@
 //     Answering them with cached HTML breaks client-side navigation and forces
 //     a full page load, which wipes the in-memory session mid-flow.
 
-const CACHE_NAME = 'privacyscript-v4';
+const CACHE_NAME = 'privacyscript-v5';
 
 const STATIC_ASSET = /\/_next\/static\//;
 const OFFLINE_SHELL = [
@@ -52,7 +52,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      // Only this worker's own older caches. The name model's caches
+      // ('transformers-cache', 'privacyscript-model-parts') belong to the page:
+      // deleting them here removed a model the page had just stored, so its
+      // first load failed (model-assets.ts keeps them versioned and verified).
+      Promise.all(keys.filter((k) => /^privacyscript-v\d+$/.test(k) && k !== CACHE_NAME).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
