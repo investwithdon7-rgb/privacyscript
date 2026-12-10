@@ -7,7 +7,6 @@ import { JourneySteps } from '@/components/JourneySteps';
 import { DiffViewer } from '@/components/DiffViewer';
 import { DownloadPanel } from '@/components/DownloadPanel';
 import { releaseBlockReason } from '@/hooks/useDeidentification';
-import { PdfSafetyNotice } from '@/components/PdfSafetyNotice';
 import { NetworkLedger } from '@/components/NetworkLedger';
 import { useSession } from '@/hooks/useSession';
 import { resetSession } from '@/state/session';
@@ -70,7 +69,6 @@ export default function OutputPage() {
             <div className="text-sm mt-1">{releaseBlockReason(s)}</div>
           </div>
         )}
-        {s.format === 'PDF_TYPED' || s.format === 'PDF_SCANNED' ? <PdfSafetyNotice compact /> : null}
         <NetworkLedger />
 
         <h2 className="mt-10 text-lg font-semibold">Preview</h2>

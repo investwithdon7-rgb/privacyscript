@@ -281,8 +281,7 @@ Tesseract.js is the bottleneck. To make it usable, the v1 pipeline uses these te
 ### PDF output (typed and scanned) — `src/formats/pdf-safe.ts`
 
 Never draw over the original file: until 3 Dec 2026 the overlay rebuild left the original
-text, scans and document details inside the PDF (reproduced in `pdf-leak.test.ts`; users are
-told on the start page and with every PDF that older cleaned PDFs are unsafe). Never fall back
+text, scans and document details inside the PDF (reproduced in `pdf-leak.test.ts`). Never fall back
 to it.
 
 - **Ingest**: text layer from pdf.js (lines end with `
